@@ -25,7 +25,7 @@ const expectedBranchMeTools = [
   },
   { name: "git_status", properties: ["after", "paths", "worktreePath"], required: [] },
   { name: "git_log", properties: ["after", "excludeRef", "paths", "ref", "worktreePath"], required: [] },
-  { name: "git_show", properties: ["output", "parent", "path", "ref", "worktreePath"], required: [], enums: { output: ["summary", "patch", "file"] } },
+  { name: "git_show", properties: ["output", "parent", "path", "ref", "worktreePath"], required: [], enums: { output: ["summary", "patch", "file", "tree"] } },
   { name: "git_conflicts", properties: ["after", "expectedIndex", "path", "stage", "worktreePath"], required: [] },
   { name: "list_remotes", properties: [], required: [] },
   { name: "add_remote", properties: ["expectedConfig", "name", "url"], required: ["name", "url", "expectedConfig"] },
