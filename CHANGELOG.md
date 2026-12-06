@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.21 - Unreleased
+
+- Added `tree` output to `git_show`: the commit's root tree ID, the count of tracked entries and the recursive `mode type object<TAB>path` listing, optionally narrowed by `path`. An agent can now inventory a commit without a shell.
+
 ## 0.3.20 - Unreleased
 
 - Ignore a stale `AUTO_MERGE` tree when detecting active Git operations: a leftover tree without `MERGE_HEAD` no longer falsely blocks workflows. Retain active-operation detection for merge, rebase, cherry-pick, revert, and sequencer markers, with regression coverage.

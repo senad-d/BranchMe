@@ -6,6 +6,7 @@ import { resolveGitHubToken } from "./github.ts";
 
 type ExecOptions = Parameters<ExtensionAPI["exec"]>[2];
 type ExecResult = Awaited<ReturnType<ExtensionAPI["exec"]>>;
+type NetworkExecResult = ExecResult & { truncated: false };
 
 const NETWORK_GIT_COMMANDS = new Set(["fetch", "pull", "push", "ls-remote"]);
 const KILL_GRACE_MS = 5000;
@@ -80,7 +81,7 @@ function appendGitError(state: GitProcessState, error: Error): void {
   state.stderr += error.message;
 }
 
-function finishGit(state: GitProcessState, resolve: (result: ExecResult) => void, code: number | null): void {
+function finishGit(state: GitProcessState, resolve: (result: NetworkExecResult) => void, code: number | null): void {
   state.closed = true;
   clearTimeout(state.timer);
   clearTimeout(state.killTimer);
@@ -89,7 +90,7 @@ function finishGit(state: GitProcessState, resolve: (result: ExecResult) => void
   resolve({ stdout: state.stdout, stderr: state.stderr, code: code ?? 1, killed: state.killed, truncated: false });
 }
 
-function startGit(binary: string, args: string[], env: NodeJS.ProcessEnv, options: ExecOptions, resolve: (result: ExecResult) => void): void {
+function startGit(binary: string, args: string[], env: NodeJS.ProcessEnv, options: ExecOptions, resolve: (result: NetworkExecResult) => void): void {
   const child = spawn(binary, args, { cwd: options?.cwd, env, shell: false, stdio: ["ignore", "pipe", "pipe"] });
   const state: GitProcessState = { child, stdout: "", stderr: "", killed: false, closed: false, signal: options?.signal, onAbort: () => undefined };
   state.onAbort = killGit.bind(undefined, state);
@@ -101,7 +102,7 @@ function startGit(binary: string, args: string[], env: NodeJS.ProcessEnv, option
   child.on("close", finishGit.bind(undefined, state, resolve));
 }
 
-function spawnGit(binary: string, args: string[], env: NodeJS.ProcessEnv, options: ExecOptions): Promise<ExecResult> {
+function spawnGit(binary: string, args: string[], env: NodeJS.ProcessEnv, options: ExecOptions): Promise<NetworkExecResult> {
   if (options?.signal?.aborted) return Promise.resolve({ stdout: "", stderr: "", code: 1, killed: true, truncated: false });
   return new Promise(startGit.bind(undefined, binary, args, env, options));
 }

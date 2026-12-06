@@ -7,7 +7,7 @@ import {
 import type { GitCommandContext } from "./git.ts";
 
 export interface GitLogInput { ref?: string; excludeRef?: string; paths?: string[]; after?: string; worktreePath?: string }
-export interface GitShowInput { ref?: string; output?: "summary" | "patch" | "file"; path?: string; parent?: number; worktreePath?: string }
+export interface GitShowInput { ref?: string; output?: "summary" | "patch" | "file" | "tree"; path?: string; parent?: number; worktreePath?: string }
 export interface HistoryCommit { head: string; parents: string[]; date: string; subject: string; subjectTruncated?: boolean; message?: string; messageTruncated?: boolean }
 const LOG_FORMAT = "%H%x00%P%x00%aI%x00%s";
 
@@ -68,9 +68,9 @@ function validateShowInput(input: GitShowInput): void {
   validateKeys(input, ["ref", "output", "path", "parent", "worktreePath"]);
   validateReadRef(input.ref ?? "HEAD");
   const output = input.output ?? "summary";
-  if (!["summary", "patch", "file"].includes(output)) throw new TypeError("Unknown git_show output.");
+  if (!["summary", "patch", "file", "tree"].includes(output)) throw new TypeError("Unknown git_show output.");
   if (input.path !== undefined) validateReadPath(input.path);
-  if (input.parent !== undefined && (!Number.isInteger(input.parent) || input.parent < 1 || input.parent > 100 || output === "file")) throw new TypeError("parent must select a 1-based commit parent for summary/patch output.");
+  if (input.parent !== undefined && (!Number.isInteger(input.parent) || input.parent < 1 || input.parent > 100 || output === "file" || output === "tree")) throw new TypeError("parent must select a 1-based commit parent for summary/patch output.");
   if (output === "file" && input.path === undefined) throw new TypeError("git_show file output requires one literal path.");
 }
 
@@ -79,6 +79,14 @@ async function showFile(reader: GitReader, commit: HistoryCommit, path: string) 
   const match = /^([0-7]{6}) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([^\0]+)\0$/u.exec(tree.stdout);
   if (match?.[3] !== path) throw new Error("Path does not name one blob at the captured commit (directories/gitlinks are unsupported).");
   return { action: "git_show", commit, output: "file", path: safeGitText(path, reader.tokens), mode: match[1], blob: match[2], ...await readBlob(reader, match[2]) };
+}
+
+// ponytail: one bounded page, 128 KiB / 2,000 entries; narrow with path, add an `after` cursor if whole large trees are needed.
+async function showTree(reader: GitReader, commit: HistoryCommit, path?: string) {
+  const tree = (await readGit(reader, ["rev-parse", "--verify", `${commit.head}^{tree}`])).stdout.trim();
+  if (!OBJECT_ID.test(tree)) throw new Error("Commit tree identity is malformed.");
+  const listed = (await readGit(reader, ["--literal-pathspecs", "ls-tree", "-r", "--full-tree", commit.head, "--", ...(path ? [path] : [])])).stdout;
+  return { action: "git_show", commit, output: "tree", tree, ...(path ? { path: safeGitText(path, reader.tokens) } : {}), entries: listed ? listed.trimEnd().split("\n").length : 0, ...boundedGitText(listed, reader.tokens, 128 * 1024, 2000) };
 }
 
 function validateShowParent(commit: HistoryCommit, parent: number | undefined): void {
@@ -98,6 +106,7 @@ export async function getGitShow(host: GitAPI, ctx: GitCommandContext, input: Gi
   commit.message = message.text;
   commit.messageTruncated = message.truncated;
   if (output === "file") return showFile(reader, commit, input.path!);
+  if (output === "tree") return showTree(reader, commit, input.path);
   validateShowParent(commit, input.parent);
   const base = commit.parents[(input.parent ?? 1) - 1] ?? null;
   let comparison;

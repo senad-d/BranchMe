@@ -49,6 +49,12 @@ test("git_show inspects roots, changes, literal historical blobs, symlinks and b
   assert.equal(literal.text, "literal secret\n");
   assert.equal((await getGitShow(f.pi, { cwd: f.root }, { output: "file", path: "binary" })).binary, true);
   await assert.rejects(getGitShow(f.pi, { cwd: f.root }, { output: "file", path: "absent" }));
+  const tree = await getGitShow(f.pi, { cwd: f.root }, { output: "tree" });
+  assert.equal(tree.tree, await checked(f.root, ["rev-parse", "HEAD^{tree}"]));
+  assert.equal(tree.text, `${await checked(f.root, ["ls-tree", "-r", "--full-tree", "HEAD"])}\n`);
+  assert.equal(tree.entries, 3);
+  assert.equal((await getGitShow(f.pi, { cwd: f.root }, { ref: rootCommit, output: "tree", path: "file.txt" })).entries, 1);
+  await assert.rejects(getGitShow(f.pi, { cwd: f.root }, { output: "tree", parent: 1 }));
   const diff = await getGitShow(f.pi, { cwd: f.root }, { output: "patch" });
   assert.equal(diff.comparisonBase, rootCommit);
   assert.match(diff.text, /\+new/u);

@@ -31,9 +31,9 @@ export function registerInspectionTools(pi: Pick<ExtensionAPI, "exec" | "registe
     async execute(_id, params, signal, _update, ctx) { return inspectionResult(await getGitLog(pi, ctx, params, signal, inspectionTokens(options))); },
   });
   pi.registerTool({
-    name: GIT_SHOW_TOOL_NAME, label: "Git Show", description: "Inspect a captured commit or historical file without checkout. Binary and oversized objects are summarized.", promptSnippet: "Inspect a commit or historical file",
-    promptGuidelines: ["Use git_show with an explicit parent for merge comparisons. File output requires a literal path; display patches are not apply-ready and do not include uncommitted changes."],
-    parameters: Type.Object({ ref: Type.Optional(Revision), output: Type.Optional(StringEnum(["summary", "patch", "file"] as const)), path: Type.Optional(Path), parent: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), worktreePath: WorktreeSelector }, { additionalProperties: false }),
+    name: GIT_SHOW_TOOL_NAME, label: "Git Show", description: "Inspect a captured commit, its tracked tree or a historical file without checkout. Binary and oversized objects are summarized.", promptSnippet: "Inspect a commit or historical file",
+    promptGuidelines: ["Use git_show with an explicit parent for merge comparisons. File output requires a literal path; tree output returns the commit's root tree ID and every tracked entry (mode, type, object, path), narrowed by an optional path; display patches are not apply-ready and do not include uncommitted changes."],
+    parameters: Type.Object({ ref: Type.Optional(Revision), output: Type.Optional(StringEnum(["summary", "patch", "file", "tree"] as const)), path: Type.Optional(Path), parent: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), worktreePath: WorktreeSelector }, { additionalProperties: false }),
     async execute(_id, params, signal, _update, ctx) { return inspectionResult(await getGitShow(pi, ctx, params, signal, inspectionTokens(options))); },
   });
 }
