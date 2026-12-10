@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { Check } from "typebox/value";
+
+import { branchMeExtension } from "../src/extension.ts";
+import { branchMeVerdict, STRUCTURED_RESULT_SCHEMA, withStructuredResult } from "../src/structured-result.ts";
+
+test("branchMeVerdict names the outcomes that return without the requested change", () => {
+  assert.equal(branchMeVerdict({ action: "git_status", status: "clean" }), "success");
+  assert.equal(branchMeVerdict({ status: "fast_forward" }), "success");
+  assert.equal(branchMeVerdict({ status: "conflict_kept" }), "partial_success");
+  assert.equal(branchMeVerdict({ status: "conflict" }), "error");
+  assert.equal(branchMeVerdict({ action: "commit", committed: { commitHash: "abc" } }), "success");
+  assert.equal(branchMeVerdict({ action: "commit" }), "error");
+  assert.equal(branchMeVerdict({ action: "gather" }), "success");
+  assert.equal(branchMeVerdict({ worktree: { outcome: "removed" }, branch: { outcome: "refused" } }), "partial_success");
+  assert.equal(branchMeVerdict({ targetSync: { mode: "failed" } }), "partial_success");
+  assert.equal(branchMeVerdict(undefined), "success");
+});
+
+test("withStructuredResult publishes JSON details with the verdict and keeps the result as it was", async () => {
+  const tool = {
+    name: "t",
+    async execute(_id, params) {
+      return { content: [{ type: "text", text: "kept" }], details: { status: params.status, dropped: undefined, nested: { a: 1 } } };
+    },
+  };
+  const wrapped = withStructuredResult(tool, branchMeVerdict);
+  const result = await wrapped.execute("id", { status: "conflict_kept" });
+  assert.equal(result.content[0].text, "kept");
+  assert.equal(result.details.status, "conflict_kept");
+  assert.deepEqual(result.structuredContent, { status: "conflict_kept", nested: { a: 1 }, result: "partial_success" });
+  assert.ok(Check(STRUCTURED_RESULT_SCHEMA, result.structuredContent));
+  assert.equal(wrapped.outputSchema, STRUCTURED_RESULT_SCHEMA);
+  assert.equal(wrapped.name, "t");
+});
+
+test("every BranchMe tool declares the structured result", () => {
+  const tools = [];
+  const pi = new Proxy({}, {
+    get(_target, property) {
+      if (property === "registerTool") return (tool) => tools.push(tool);
+      if (property === "events") return { on() {}, emit() {} };
+      return () => undefined;
+    },
+  });
+  branchMeExtension(pi);
+  assert.ok(tools.length > 30);
+  for (const tool of tools) assert.equal(tool.outputSchema, STRUCTURED_RESULT_SCHEMA, `${tool.name} has no outputSchema`);
+});

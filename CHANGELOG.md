@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 - Unreleased
+
+- BranchMe tools now expose structured JSON results for programmatic callers, including a `result` verdict of `success`, `partial_success`, or `error`. Existing text output is unchanged.
+
 ## 0.3.21 - Unreleased
 
 - Added `tree` output to `git_show`: the commit's root tree ID, the count of tracked entries and the recursive `mode type object<TAB>path` listing, optionally narrowed by `path`. An agent can now inventory a commit without a shell.
