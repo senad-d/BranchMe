@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+
+npm run lint
+node --test test/truncation.test.mjs
