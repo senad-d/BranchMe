@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.4.1] - 2026-12-16
+
+- The package now includes a testing guide that lists each verified check, its command, and what it covers.
+
 ## 0.4.0 - Unreleased
 
 - BranchMe tools now expose structured JSON results for programmatic callers, including a `result` verdict of `success`, `partial_success`, or `error`. Existing text output is unchanged.
