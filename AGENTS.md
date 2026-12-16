@@ -6,7 +6,7 @@ BranchMe is an extension for developers and coding agents who need verified Git 
 
 ## Commands
 
-Run from the repository root. There is no separate build step.
+Run from the repository root. There is no separate build step. See the [project model](.mission/project.yaml) for validation commands and their coverage.
 
 | Action | Command |
 | --- | --- |
@@ -16,10 +16,14 @@ Run from the repository root. There is no separate build step.
 | Lint | `npm run lint` |
 | Start for local development | `npm run dev` |
 
+For commit checks in a fresh clone, see [development setup](CONTRIBUTING.md#development-setup).
+
 ## Layout
 
 - [`.github/`](.github/) — issue forms, pull request template, and repository automation.
-- [`.pi/`](.pi/) — repository-local automation settings.
+- [`.changeset/`](.changeset/) — pending release notes.
+- [`.githooks/`](.githooks/) — local commit checks.
+- [`.mission/`](.mission/) — project metadata.
 - [`dev-shims/`](dev-shims/) — development runtime stubs and type declarations.
 - [`docs/`](docs/) — project guides and validation references.
 - [`img/`](img/) — project icons and demo media.
@@ -32,7 +36,7 @@ Run from the repository root. There is no separate build step.
 
 - Focus on completing one task at a time and mark it with an "x" when the acceptance criteria are met.
 - Avoid nesting functions.
-- Regenerate `docs/TUI_CAPTURE.md` as directed in its header; do not edit the generated capture by hand. Update installed dependencies through the package manager, not by editing `node_modules/`.
+- Regenerate the [terminal UI capture](docs/TUI_CAPTURE.md) as directed in its header; do not edit the generated capture by hand. Update installed dependencies through the package manager, not by editing `node_modules/`.
 - Follow the [credential setup](README.md#configuration) for secrets and repository-root `.env` files; keep `.env.example` safe to share.
 
 Task golden standard example:
@@ -58,6 +62,8 @@ Task golden standard example:
 
 - [README](README.md) — read for setup, configuration, and public behavior.
 - [Contributing](CONTRIBUTING.md) — read before preparing a change for review.
+- [Project model](.mission/project.yaml) — check which areas own the paths you plan to change and which checks cover them.
+- [Code of Conduct](CODE_OF_CONDUCT.md) — read for participation standards and private reporting.
 - [Testing](docs/testing.md) — find the exact check to run and what it covers.
 - [Structure guide](docs/STRUCTURE.md) — find module boundaries and implementation conventions.
 - [Project definition](docs/PROJECT_DEFINITION_BRIEF.md) — read for scope, non-goals, and design decisions.

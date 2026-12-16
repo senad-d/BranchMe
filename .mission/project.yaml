@@ -1,0 +1,42 @@
+# What Mission's agents need to know about this project. Keep it current: a plan that
+# changes the stack, a command, a port or an area changes this file in the same delivery.
+version: 1
+purpose: BranchMe gives developers and coding agents verified Git and GitHub operations for repositories, commits, branches, linked worktrees, and pull requests.
+stack:
+  # Node.js is the supported minimum; the other versions are from package-lock.json.
+  - Node.js >=22.19.0
+  - TypeScript 7.0.2
+  - JavaScript (ES modules)
+  - Pi extension SDK and terminal UI 1.8.0
+  - TypeBox 1.4.7
+commands:
+  install: npm install
+  start: npm run dev
+  test: npm run test
+  test_one: node --test test/truncation.test.mjs
+  lint: npm run lint
+# The development entry point is an interactive terminal application.
+ports: {}
+areas:
+  - {id: terminal-ui, paths: [src/ui/, src/commands/, test/tui-capture.test.mjs], agent: frontend}
+  - {id: extension, paths: [src/, test/, dev-shims/], agent: backend}
+  - {id: repository-automation, paths: [.github/workflows/, .github/dependabot.yml, .githooks/, .gitignore, scripts/, package.json, package-lock.json, tsconfig.json, sonar-project.properties, trivy_scan.sh], agent: devops}
+  - {id: documentation, paths: [.mission/, .changeset/, .github/ISSUE_TEMPLATE/, .github/PULL_REQUEST_TEMPLATE.md, docs/, img/, specs/, AGENTS.md, README.md, CONTRIBUTING.md, CHANGELOG.md, SECURITY.md, CODE_OF_CONDUCT.md, LICENSE], agent: writer}
+checks:
+  - {name: pre-commit, command: .githooks/pre-commit, covers: [.githooks/, .github/, dev-shims/, docs/, scripts/, specs/, src/, test/, .gitignore, CHANGELOG.md, CONTRIBUTING.md, README.md, SECURITY.md, package.json, tsconfig.json]}
+  - {name: test, command: npm run test, covers: [src/, test/, dev-shims/, docs/TUI_CAPTURE.md]}
+  - {name: truncation, command: node --test test/truncation.test.mjs, covers: [src/truncation.ts, test/truncation.test.mjs]}
+  - {name: terminal-ui-baseline, command: node --test test/tui-capture.test.mjs, covers: [src/commands/, src/ui/, docs/TUI_CAPTURE.md, test/tui-capture.test.mjs]}
+  - {name: typecheck, command: npm run typecheck, covers: [src/, tsconfig.json]}
+  - {name: format, command: 'npm run format:check', covers: [.github/, dev-shims/, docs/, scripts/, specs/, src/, test/, .gitignore, CHANGELOG.md, CONTRIBUTING.md, README.md, SECURITY.md, package.json, tsconfig.json]}
+  - {name: script-syntax, command: npm run check, covers: [scripts/]}
+  - {name: lint, command: npm run lint, covers: [.github/, dev-shims/, docs/, scripts/, specs/, src/, test/, .gitignore, CHANGELOG.md, CONTRIBUTING.md, README.md, SECURITY.md, package.json, tsconfig.json]}
+  - {name: coverage, command: 'npm run test:coverage', covers: [src/, test/, dev-shims/, docs/TUI_CAPTURE.md]}
+  - {name: checkout-smoke, command: 'npm run smoke:pi', covers: [src/, scripts/, package.json]}
+  - {name: shell-free-smoke, command: 'npm run smoke:shell-free', covers: [src/, scripts/]}
+  - {name: worktree-handoff-smoke, command: 'npm run smoke:worktree-handoff', covers: [src/, scripts/]}
+  - {name: package-dry-run, command: 'npm run pack:dry-run', covers: [package.json, .env.example, README.md, LICENSE, SECURITY.md, CHANGELOG.md, docs/, img/, src/, tsconfig.json]}
+  - {name: package-contents, command: 'npm run check:pack', covers: [package.json, scripts/check-package-contents.mjs, .env.example, README.md, LICENSE, SECURITY.md, CHANGELOG.md, docs/, img/, src/, tsconfig.json]}
+  - {name: checkout-validation, command: npm run validate, covers: [.github/, dev-shims/, docs/, img/, scripts/, specs/, src/, test/, .env.example, .gitignore, CHANGELOG.md, CONTRIBUTING.md, LICENSE, README.md, SECURITY.md, package.json, tsconfig.json]}
+  - {name: installed-package-smoke, command: 'npm run smoke:pi:packed', covers: [src/, scripts/smoke-pi-installed-package.mjs, package.json]}
+  - {name: release-validation, command: 'npm run release:check', covers: [.github/, dev-shims/, docs/, img/, scripts/, specs/, src/, test/, .env.example, .gitignore, CHANGELOG.md, CONTRIBUTING.md, LICENSE, README.md, SECURITY.md, package.json, tsconfig.json]}

@@ -9,6 +9,14 @@ npm install
 npm run validate
 ```
 
+In a fresh clone with no custom hooks, you can enable the [pre-commit hook](.githooks/pre-commit). It runs lint and the fast tests without prompting.
+
+The command below tells Git to load hooks from the active checkout, including in linked worktrees. Run it only if you trust every branch you will check out in this clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
 Useful commands:
 
 ```bash
