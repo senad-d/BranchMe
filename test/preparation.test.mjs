@@ -82,11 +82,16 @@ test("packaged project brief describes current worktree behavior", async () => {
   assert.doesNotMatch(projectBrief, /minimal pi tools for changing\/creating current-repo branches/i);
 });
 
-test("active changelog heading matches the unreleased package version", async () => {
+test("active changelog heading matches the package version", async () => {
   const changelog = await readProjectFile("CHANGELOG.md");
   const activeHeading = changelog.match(/^##\s+(.+)$/mu)?.[1];
+  const releasePrefix = `[${packageJson.version}] - `;
 
-  assert.equal(activeHeading, `${packageJson.version} - Unreleased`);
+  assert.ok(
+    activeHeading === `${packageJson.version} - Unreleased` ||
+      (activeHeading?.startsWith(releasePrefix) && /^\d{4}-\d{2}-\d{2}$/u.test(activeHeading.slice(releasePrefix.length))),
+    `Expected an unreleased or dated release heading for ${packageJson.version}, found ${activeHeading}`,
+  );
 });
 
 test("source tree registers BranchMe behavior and no template leftovers", async () => {
