@@ -16,7 +16,7 @@ export function byteLength(text: string): number {
   return Buffer.byteLength(text, "utf8");
 }
 
-function sliceToBytesFromHead(text: string, maxBytes: number): string {
+export function sliceToBytesFromHead(text: string, maxBytes: number): string {
   let bytes = 0;
   let output = "";
   for (const char of text) {

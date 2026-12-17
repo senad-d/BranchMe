@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2 - Unreleased
+
+- `git_diff` returns larger pages and reports `nextLine` so callers can continue reading with `startLine`.
+- `pull_request_feedback` shows complete bodies when they fit and lets callers retrieve an individual thread, review, or comment by ID.
+
 ## [0.4.1] - 2026-12-16
 
 - The package now includes a testing guide that lists each verified check, its command, and what it covers.

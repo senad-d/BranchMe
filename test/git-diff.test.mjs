@@ -255,13 +255,42 @@ test("git_diff redacts secrets and terminal controls before bounding both conten
   assert.ok(result.content[0].text.indexOf("Output: truncated") < result.content[0].text.indexOf(result.details.diff));
   assert.ok(Buffer.byteLength(result.details.diff) <= GIT_DIFF_OUTPUT_LIMIT_BYTES);
   const huge = { ...pi, async exec(command, args, options) {
-    if (args.includes("diff")) return { stdout: "+" + "😀".repeat(20_000), stderr: "", code: 0, killed: false };
+    if (args.includes("diff")) return { stdout: `+${"😀".repeat(20_000)}\n+next line\n`, stderr: "", code: 0, killed: false };
     return f.pi.exec(command, args, options);
   } };
   const bytes = await getGitDiff(huge, { cwd: f.root });
   assert.equal(bytes.truncated, true);
   assert.ok(Buffer.byteLength(bytes.diff) <= GIT_DIFF_OUTPUT_LIMIT_BYTES);
   assert.doesNotMatch(bytes.diff, /[\uD800-\uDFFF]/u);
+  assert.equal(bytes.nextLine, 2);
+  const remainder = await getGitDiff(huge, { cwd: f.root }, { startLine: bytes.nextLine });
+  assert.equal(remainder.diff, "+next line\n");
+  assert.equal(remainder.nextLine, undefined);
+});
+
+test("git_diff startLine pages a truncated diff to its last line without a gap", async (t) => {
+  const f = await fixture(t);
+  const text = Array.from({ length: 2_500 }, (_, index) => `+line ${index + 1} ${"x".repeat(40)}\n`).join("");
+  const pi = { async exec(command, args, options) {
+    if (args.includes("diff")) return { stdout: text, stderr: "", code: 0, killed: false };
+    return f.pi.exec(command, args, options);
+  } };
+  const tool = registered(pi);
+  let read = "";
+  let startLine;
+  for (let page = 0; page < 10; page += 1) {
+    const result = await tool.execute("page", startLine === undefined ? {} : { startLine }, undefined, undefined, { cwd: f.root });
+    read += result.details.diff;
+    assert.equal(result.details.truncated, true);
+    startLine = result.details.nextLine;
+    if (startLine === undefined) {
+      assert.match(result.content[0].text, /This is the end of the output\./u);
+      break;
+    }
+    assert.match(result.content[0].text, new RegExp(`For the rest repeat the call with startLine: ${startLine}\\.`, "u"));
+  }
+  assert.equal(read, text);
+  await assert.rejects(tool.execute("bad", { startLine: 0 }, undefined, undefined, { cwd: f.root }));
 });
 
 test("git_diff rejects malformed and contradictory inputs before running Git", async () => {

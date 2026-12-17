@@ -10,7 +10,7 @@ import { getGitRoot, requireCurrentBranch, resolveRepositoryWorktreeCwd, safeWor
 import { concludeMerge, formatConflictPathList } from "../git-integration.ts";
 import { findGitHubPullRequest, getGitHubPullRequest, resolveGitHubRepository, resolveGitHubToken } from "../github.ts";
 import {
-  formatPullRequestFeedback, formatPullRequestFiles, formatPullRequestLabel, formatPullRequestList, formatPullRequestReply, getPullRequestFeedback,
+  formatPullRequestFeedback, formatPullRequestFiles, formatPullRequestLabel, formatPullRequestList, formatPullRequestReply, getPullRequestFeedback, getPullRequestFeedbackBody,
   getPullRequestFiles, labelPullRequest, listPullRequests, replyPullRequestFeedback,
 } from "../github-feedback.ts";
 import type { ConcludeMergeDetails, PullRequestStatusDetails } from "../types.ts";
@@ -104,6 +104,7 @@ export function registerWorkflowTools(pi: Pick<ExtensionAPI, "registerTool" | "e
     parameters: Type.Object({
       number: Type.Optional(Type.Integer({ minimum: 1, description: "Exact PR number; mutually exclusive with headBranch." })),
       headBranch: Type.Optional(Type.String({ minLength: 1, description: "Head branch to look up; defaults to current branch when number is omitted." })),
+      id: Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "Id of one thread, review or comment from an earlier result: returns only its body, whole. Use it when the list cut a body." })),
     }, { additionalProperties: false }),
     async execute(_id, params, signal, _update, ctx) {
       if (params.number !== undefined && params.headBranch !== undefined) throw new Error("Supply number or headBranch, not both.");
@@ -116,6 +117,10 @@ export function registerWorkflowTools(pi: Pick<ExtensionAPI, "registerTool" | "e
         const found = await findGitHubPullRequest(repository, params.headBranch ?? await requireCurrentBranch(pi, rootCtx, signal), token, requestOptions);
         if (!found) return { content: [{ type: "text", text: "No matching pull request found." }], details: { action: "pull_request_feedback", feedback: null } };
         number = found.number;
+      }
+      if (params.id !== undefined) {
+        const body = await getPullRequestFeedbackBody(repository, number, params.id, token, requestOptions);
+        return { content: [{ type: "text", text: body }], details: { action: "pull_request_feedback", feedback: null, body } };
       }
       const feedback = await getPullRequestFeedback(repository, number, token, requestOptions);
       return { content: [{ type: "text", text: formatPullRequestFeedback(feedback) }], details: { action: "pull_request_feedback", feedback } };

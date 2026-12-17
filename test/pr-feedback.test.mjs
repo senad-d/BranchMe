@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  extractLogTail, formatPullRequestFeedback, formatPullRequestFiles, formatPullRequestLabel, formatPullRequestList, formatPullRequestReply, getPullRequestFeedback,
+  extractLogTail, formatPullRequestFeedback, formatPullRequestFiles, formatPullRequestLabel, formatPullRequestList, formatPullRequestReply, getPullRequestFeedback, getPullRequestFeedbackBody,
   getPullRequestFiles, labelPullRequest, listPullRequests, replyPullRequestFeedback,
 } from "../src/github-feedback.ts";
 
@@ -108,6 +108,30 @@ test("feedback fetches at most three job logs concurrently while preserving chec
   } finally {
     clearTimeout(timer);
   }
+});
+
+test("a long body is listed whole; a list over its limit cuts each body and the id returns it whole", async () => {
+  const long = `${"review point. ".repeat(500)}LAST POINT`;
+  const feedback = (count) => graphql({
+    reviewThreads: { totalCount: 1, nodes: [{ id: "T1", isResolved: false, isOutdated: false, path: "src/app.ts", line: 1, comments: { nodes: [{ ...comment("alice", long), id: "TC1" }, comment("bob", "Agreed")] } }] },
+    reviews: { nodes: [] },
+    comments: { totalCount: count, nodes: Array.from({ length: count }, (_, index) => ({ ...comment("carol", long), id: `C${index + 1}` })) },
+    commits: { nodes: [] },
+  });
+  const one = async () => new Response(JSON.stringify(feedback(1)), { status: 200 });
+  const whole = formatPullRequestFeedback(await getPullRequestFeedback(repository, 7, token, { fetchImpl: one }));
+  assert.equal(whole.match(/LAST POINT/gu).length, 2);
+  assert.doesNotMatch(whole, /\[cut at/u);
+
+  const many = async () => new Response(JSON.stringify(feedback(12)), { status: 200 });
+  const listed = formatPullRequestFeedback(await getPullRequestFeedback(repository, 7, token, { fetchImpl: many }));
+  assert.doesNotMatch(listed, /LAST POINT|truncated; full data/u);
+  assert.match(listed, /\[comment C12\]/u);
+  assert.match(listed, new RegExp(`\\[cut at 2000 of ${long.length} characters; pull_request_feedback with the id of this thread, review or comment returns it whole\\]`, "u"));
+  assert.equal(await getPullRequestFeedbackBody(repository, 7, "C12", token, { fetchImpl: many }), `@carol <https://github.com/example/project/pull/7#c>:\n${long}`);
+  const thread = await getPullRequestFeedbackBody(repository, 7, "T1", token, { fetchImpl: many });
+  assert.ok(thread.includes(long) && thread.includes("@bob"));
+  await assert.rejects(getPullRequestFeedbackBody(repository, 7, "missing", token, { fetchImpl: many }), /no thread, review or comment with id missing/u);
 });
 
 test("feedback formatting preserves omitted-count notices", async () => {

@@ -111,8 +111,9 @@ export const GIT_CONTEXT_VALUE_LIMIT_CHARS = 512;
 export const GIT_CONTEXT_SUMMARY_LIMIT_CHARS = 4_000;
 export const PULL_REQUEST_AUTOFILL_COMMIT_LIMIT = 20;
 export const PULL_REQUEST_AUTOFILL_SUBJECT_LIMIT_CHARS = 256;
-export const GIT_DIFF_OUTPUT_LIMIT_BYTES = 32 * 1024;
-export const GIT_DIFF_OUTPUT_LIMIT_LINES = 1_000;
+// One page, sized to Pi's own tool output (2,000 lines / 50 KB); startLine reads the next page.
+export const GIT_DIFF_OUTPUT_LIMIT_BYTES = 48 * 1024;
+export const GIT_DIFF_OUTPUT_LIMIT_LINES = 2_000;
 export const GIT_DIFF_PATH_LIMIT = 25;
 export const GIT_STATUS_PAGE_LIMIT = 50;
 export const GIT_STATUS_PAGE_BYTES = 24 * 1024;
@@ -143,13 +144,17 @@ export const GITHUB_USER_AGENT = "BranchMe Pi extension";
 
 export const MAX_SUMMARY_OUTPUT_CHARS = 4_000;
 export const GITHUB_RESPONSE_BODY_LIMIT_BYTES = 64 * 1024;
-export const PULL_REQUEST_FEEDBACK_RESPONSE_LIMIT_BYTES = 1024 * 1024;
+// 50 conversation comments at GitHub's body maximum are about 3.2 MB.
+export const PULL_REQUEST_FEEDBACK_RESPONSE_LIMIT_BYTES = 4 * 1024 * 1024;
 export const PULL_REQUEST_FEEDBACK_LOG_TAIL_BYTES = 128 * 1024;
 export const PULL_REQUEST_FEEDBACK_LOG_TAIL_LINES = 60;
 export const PULL_REQUEST_FEEDBACK_LOG_JOB_LIMIT = 3;
+// Per body only when the whole list would pass PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS.
 export const PULL_REQUEST_FEEDBACK_BODY_LIMIT_CHARS = 2_000;
+// GitHub ends a comment body at 65,536 characters.
+export const PULL_REQUEST_FEEDBACK_WHOLE_BODY_LIMIT_CHARS = 65_536;
 export const PULL_REQUEST_FEEDBACK_LOG_LIMIT_CHARS = 6_000;
-export const PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS = 24_000;
+export const PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS = 60_000;
 export const PULL_REQUEST_REPLY_BODY_LIMIT_CHARS = 4_000;
 export const PULL_REQUEST_LABEL_LIMIT = 5;
 export const GITHUB_GRAPHQL_TIMEOUT_MS = 15_000;

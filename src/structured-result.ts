@@ -17,10 +17,17 @@ export const STRUCTURED_RESULT_SCHEMA = Type.Object(
 
 type ToolLike = { execute: (...args: never[]) => Promise<{ details?: unknown }> | { details?: unknown } };
 
-/** JSON only: Pi's structured content takes no `undefined`, and details are plain data. */
+function isResultObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Project details onto a JSON object; a deep clone would retain non-JSON values such as `undefined`. */
 function jsonObject(details: unknown): Record<string, unknown> {
-  if (typeof details !== "object" || details === null || Array.isArray(details)) return {};
-  return JSON.parse(JSON.stringify(details)) as Record<string, unknown>;
+  if (!isResultObject(details)) return {};
+  const serialized = JSON.stringify(details);
+  if (serialized === undefined) return {};
+  const parsed: unknown = JSON.parse(serialized);
+  return isResultObject(parsed) ? parsed : {};
 }
 
 /** The tool with its details published as the structured result, `result` added. */

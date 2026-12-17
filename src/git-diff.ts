@@ -14,9 +14,10 @@ import {
 } from "./constants.ts";
 import { getCanonicalGitWorktreeRoot, resolveRepositoryWorktreeCwd, runGit, type GitCommandContext } from "./git.ts";
 import { redactSecrets } from "./redaction.ts";
+import { sliceToBytesFromHead } from "./truncation.ts";
 import type { GitDiffDetails, GitDiffToolInput } from "./types.ts";
 
-const INPUT_KEYS = new Set(["mode", "baseRef", "targetRef", "mergeBase", "output", "paths", "contextLines", "worktreePath"]);
+const INPUT_KEYS = new Set(["mode", "baseRef", "targetRef", "mergeBase", "output", "paths", "contextLines", "worktreePath", "startLine"]);
 const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
 const CONTROL_PATTERN = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
@@ -55,6 +56,9 @@ function validateDiffInput(input: GitDiffToolInput): void {
 }
 
 function validateDiffOptions(input: GitDiffToolInput): void {
+  if (input.startLine !== undefined && (!Number.isSafeInteger(input.startLine) || input.startLine < 1)) {
+    throw new TypeError("git_diff startLine must be an integer from 1.");
+  }
   if (input.contextLines !== undefined && (!Number.isInteger(input.contextLines) || input.contextLines < 0 || input.contextLines > GIT_DIFF_CONTEXT_LIMIT)) {
     throw new TypeError(`git_diff contextLines must be an integer from 0 to ${GIT_DIFF_CONTEXT_LIMIT}.`);
   }
@@ -167,28 +171,31 @@ function safeDiffError(value: string, tokens: readonly string[]): string {
   return truncateDiffValue(safeDiffText(value, tokens), MAX_SUMMARY_OUTPUT_CHARS);
 }
 
-function boundDiffText(value: string): Pick<GitDiffDetails, "diff" | "truncated" | "totalBytes" | "totalLines"> {
+// Prefer whole lines so the next page can resume without a gap. An oversized line on
+// its own page is clipped at a UTF-8 code point boundary; the next page starts after it.
+function boundDiffText(value: string, startLine = 1): Pick<GitDiffDetails, "diff" | "truncated" | "startLine" | "nextLine" | "totalBytes" | "totalLines"> {
   const totalBytes = Buffer.byteLength(value, "utf8");
   const lines = value ? value.split(/(?<=\n)/u) : [];
   const totalLines = lines.length;
   let diff = "";
   let bytes = 0;
-  for (const line of lines.slice(0, GIT_DIFF_OUTPUT_LIMIT_LINES)) {
+  let taken = 0;
+  for (const line of lines.slice(startLine - 1, startLine - 1 + GIT_DIFF_OUTPUT_LIMIT_LINES)) {
     const lineBytes = Buffer.byteLength(line, "utf8");
     if (bytes + lineBytes > GIT_DIFF_OUTPUT_LIMIT_BYTES) {
-      // Preserve code points even when a single diff line exceeds the byte cap.
-      for (const character of line) {
-        const size = Buffer.byteLength(character, "utf8");
-        if (bytes + size > GIT_DIFF_OUTPUT_LIMIT_BYTES) break;
-        diff += character;
-        bytes += size;
+      if (taken === 0) {
+        diff = sliceToBytesFromHead(line, GIT_DIFF_OUTPUT_LIMIT_BYTES);
+        taken = 1;
       }
       break;
     }
     diff += line;
     bytes += lineBytes;
+    taken += 1;
   }
-  return { diff, truncated: diff.length < value.length, totalBytes, totalLines };
+  const next = startLine + taken;
+  const cut = startLine > 1 || diff.length < value.length;
+  return { diff, truncated: cut, startLine, ...(taken > 0 && next <= totalLines ? { nextLine: next } : {}), totalBytes, totalLines };
 }
 
 async function collectDiff(
@@ -223,7 +230,7 @@ async function collectDiff(
   if (result.code !== 0) {
     throw new Error(`git_diff: local diff failed. ${safeDiffError(result.stderr || result.stdout, tokens)}\nResolve: Check the local Git error and retry with corrected paths or repository state; no fetch was attempted.`);
   }
-  const bounded = boundDiffText(safeDiffText(result.stdout, tokens));
+  const bounded = boundDiffText(safeDiffText(result.stdout, tokens), input.startLine);
   return {
     action: "git_diff",
     repoRoot: safeDiffText(repoRoot, tokens),
@@ -270,11 +277,14 @@ export function formatGitDiff(details: GitDiffDetails): string {
     `Comparison: ${formatDiffComparison(details)}`,
     `Paths: ${filtered ? details.pathFilters.map((path) => JSON.stringify(path)).join(", ") + " (literal filter previews)" : "all tracked paths"}`,
     details.truncated
-      ? `Output: truncated; ${details.totalLines} lines / ${details.totalBytes} bytes before truncation; returned at most ${GIT_DIFF_OUTPUT_LIMIT_LINES} lines / ${GIT_DIFF_OUTPUT_LIMIT_BYTES} bytes.`
+      ? `Output: truncated; ${details.totalLines} lines / ${details.totalBytes} bytes before truncation; returned from line ${details.startLine}, at most ${GIT_DIFF_OUTPUT_LIMIT_LINES} lines / ${GIT_DIFF_OUTPUT_LIMIT_BYTES} bytes.`
       : `Output: complete; ${details.totalLines} lines / ${details.totalBytes} bytes.`,
     "Scope excludes untracked files and submodule working-tree changes.",
   ];
-  if (details.truncated) lines.push("Next: Narrow paths, reduce contextLines for patch output, or use output: 'stat' or 'name-status'.");
+  if (details.truncated) {
+    const rest = details.nextLine === undefined ? "This is the end of the output." : `For the rest repeat the call with startLine: ${details.nextLine}.`;
+    lines.push(`Next: Narrow paths, reduce contextLines for patch output, or use output: 'stat' or 'name-status'. ${rest}`);
+  }
   if (!details.hasDifferences) {
     lines.push(filtered
       ? "No differences within the selected paths for this comparison. Filters may also match no tracked paths; this does not establish a clean checkout."

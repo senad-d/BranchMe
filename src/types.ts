@@ -87,6 +87,8 @@ export interface GitDiffToolInput {
   paths?: string[];
   contextLines?: number;
   worktreePath?: string;
+  /** 1-based line of the whole diff output to start from: the continuation of a truncated result. */
+  startLine?: number;
 }
 
 export interface GitDiffDetails {
@@ -106,6 +108,10 @@ export interface GitDiffDetails {
   /** Redacted, control-escaped, bounded display text, not an apply-ready patch. */
   diff: string;
   truncated: boolean;
+  /** First line of the whole output in `diff`, 1-based. */
+  startLine: number;
+  /** The startLine that returns what follows `diff`; absent when nothing follows. */
+  nextLine?: number;
   /** Counts after redaction/control escaping, before truncation. */
   totalBytes: number;
   totalLines: number;

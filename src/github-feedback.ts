@@ -1,7 +1,7 @@
 import {
   GITHUB_API_BASE_URL, GITHUB_GRAPHQL_TIMEOUT_MS, GITHUB_JOB_LOG_TIMEOUT_MS, PULL_REQUEST_FEEDBACK_BODY_LIMIT_CHARS,
   PULL_REQUEST_FEEDBACK_LOG_JOB_LIMIT, PULL_REQUEST_FEEDBACK_LOG_LIMIT_CHARS, PULL_REQUEST_FEEDBACK_LOG_TAIL_BYTES,
-  PULL_REQUEST_FEEDBACK_LOG_TAIL_LINES, PULL_REQUEST_FEEDBACK_RESPONSE_LIMIT_BYTES, PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS,
+  PULL_REQUEST_FEEDBACK_LOG_TAIL_LINES, PULL_REQUEST_FEEDBACK_RESPONSE_LIMIT_BYTES, PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS, PULL_REQUEST_FEEDBACK_WHOLE_BODY_LIMIT_CHARS,
   PULL_REQUEST_LABEL_LIMIT, PULL_REQUEST_REPLY_BODY_LIMIT_CHARS,
 } from "./constants.ts";
 import {
@@ -59,6 +59,16 @@ function totalCount(connection: unknown): number {
   return isRecord(connection) && typeof connection.totalCount === "number" ? connection.totalCount : 0;
 }
 
+function wholeBody(whole: string): string {
+  return whole;
+}
+
+// A cut body says so and names the way to the rest.
+function listedBody(whole: string): string {
+  if (whole.length <= PULL_REQUEST_FEEDBACK_BODY_LIMIT_CHARS) return whole;
+  return `${whole.slice(0, PULL_REQUEST_FEEDBACK_BODY_LIMIT_CHARS)}… [cut at ${PULL_REQUEST_FEEDBACK_BODY_LIMIT_CHARS} of ${whole.length} characters; pull_request_feedback with the id of this thread, review or comment returns it whole]`;
+}
+
 function parseComment(viewer: string | null, token: string, node: Record<string, unknown>): PullRequestFeedbackComment {
   const author = isRecord(node.author) ? safeText(node.author.login, token, 100) : "";
   return {
@@ -66,7 +76,7 @@ function parseComment(viewer: string | null, token: string, node: Record<string,
     author: author || "ghost",
     byViewer: viewer !== null && author === viewer,
     createdAt: safeText(node.createdAt ?? node.submittedAt, token, 40),
-    body: safeText(node.body, token, PULL_REQUEST_FEEDBACK_BODY_LIMIT_CHARS),
+    body: safeText(node.body, token, PULL_REQUEST_FEEDBACK_WHOLE_BODY_LIMIT_CHARS),
     url: safeText(node.url, token, 300),
   };
 }
@@ -208,7 +218,7 @@ async function attachJobLog(repository: GitHubRepository, check: PullRequestFeed
   }
 }
 
-export async function getPullRequestFeedback(repository: GitHubRepository, number: number, token: string, options: PullRequestFetchOptions = {}): Promise<PullRequestFeedbackDetails> {
+async function readFeedback(repository: GitHubRepository, number: number, token: string, options: PullRequestFetchOptions): Promise<{ viewer: string | null; pullRequest: Record<string, unknown> }> {
   validateGitHubRepository(repository);
   pullRequestNumberField(number);
   const payload = await postFeedbackQuery(repository, number, token, options);
@@ -217,6 +227,24 @@ export async function getPullRequestFeedback(repository: GitHubRepository, numbe
   const pullRequest = isRecord(data.repository) && isRecord(data.repository.pullRequest) ? data.repository.pullRequest : null;
   if (!pullRequest) throw new Error(`Pull request #${number} was not found in ${repository.owner}/${repository.repo}.`);
   if (pullRequestNumberField(pullRequest.number) !== number) throw new Error("GitHub returned a different pull request number.");
+  return { viewer, pullRequest };
+}
+
+// The bodies the list cut, whole: every comment of the thread with this id, or the one review or comment.
+export async function getPullRequestFeedbackBody(repository: GitHubRepository, number: number, id: string, token: string, options: PullRequestFetchOptions = {}): Promise<string> {
+  const { viewer, pullRequest } = await readFeedback(repository, number, token, options);
+  const threads = nodes(pullRequest.reviewThreads);
+  const single = [...threads.flatMap((thread) => nodes(thread.comments)), ...nodes(pullRequest.reviews), ...nodes(pullRequest.comments)];
+  const found = [...threads.filter((thread) => thread.id === id).flatMap((thread) => nodes(thread.comments)), ...single.filter((node) => node.id === id)];
+  if (found.length === 0) throw new Error(`Pull request #${number} has no thread, review or comment with id ${safeText(id, token, 200)} in its feedback. Use an id from pull_request_feedback.`);
+  return found
+    .map((node) => parseComment(viewer, token, node))
+    .map((comment) => `${byline(comment)}:\n${comment.body}`)
+    .join("\n\n");
+}
+
+export async function getPullRequestFeedback(repository: GitHubRepository, number: number, token: string, options: PullRequestFetchOptions = {}): Promise<PullRequestFeedbackDetails> {
+  const { viewer, pullRequest } = await readFeedback(repository, number, token, options);
 
   const commit = nodes(pullRequest.commits)[0];
   const rollup = isRecord(commit?.commit) && isRecord(commit.commit.statusCheckRollup) ? commit.commit.statusCheckRollup : null;
@@ -266,10 +294,10 @@ function idTag(kind: string, id: string): string {
   return id ? `[${kind} ${id}] ` : "";
 }
 
-function formatThread(thread: PullRequestFeedbackThread): string {
+function formatThread(body: (whole: string) => string, thread: PullRequestFeedbackThread): string {
   return [
     `- ${idTag("thread", thread.id)}${location(thread.path, thread.line)}`,
-    ...thread.comments.map((comment) => `  ${byline(comment)}: ${comment.body}`),
+    ...thread.comments.map((comment) => `  ${byline(comment)}: ${body(comment.body)}`),
   ].join("\n");
 }
 
@@ -283,7 +311,15 @@ function formatCheck(check: PullRequestFeedbackCheck): string {
   return lines.join("\n");
 }
 
+// Bodies whole when the list fits; otherwise each long body cut, so every id stays in the list.
 export function formatPullRequestFeedback(details: PullRequestFeedbackDetails): string {
+  const whole = feedbackText(details, wholeBody);
+  if (whole.length <= PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS) return whole;
+  const text = feedbackText(details, listedBody);
+  return text.length <= PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS ? text : `${text.slice(0, PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS - 40)}\n… [truncated; full data in details]`;
+}
+
+function feedbackText(details: PullRequestFeedbackDetails, body: (whole: string) => string): string {
   const omittedThreads = details.omitted.threads ? `; ${details.omitted.threads} beyond the first 100 not read` : "";
   const omittedComments = details.omitted.comments ? ` (latest 50; ${details.omitted.comments} older not read)` : "";
   const omittedChecks = details.omitted.checks ? ` (${details.omitted.checks} checks beyond the first 100 not read)` : "";
@@ -291,16 +327,15 @@ export function formatPullRequestFeedback(details: PullRequestFeedbackDetails): 
     `PR #${details.number} feedback at head ${details.headSha.slice(0, 12)}; checks ${details.checksState ?? "not reported"}. ${details.url}`,
     ...(details.viewer ? [`Token user: @${details.viewer}; comments marked (you) are its own earlier replies.`] : []),
     `Unresolved review threads: ${details.unresolvedThreads.length} (${details.resolvedThreadCount} resolved and ${details.outdatedThreadCount} outdated not listed${omittedThreads}).`,
-    ...details.unresolvedThreads.map(formatThread),
+    ...details.unresolvedThreads.map(formatThread.bind(undefined, body)),
     `Reviews with a body or requested changes: ${details.reviews.length}.`,
-    ...details.reviews.map((review) => `- ${idTag("review", review.id)}${byline(review)} ${review.state}: ${review.body}`),
+    ...details.reviews.map((review) => `- ${idTag("review", review.id)}${byline(review)} ${review.state}: ${body(review.body)}`),
     `Conversation comments: ${details.comments.length}${omittedComments}.`,
-    ...details.comments.map((comment) => `- ${idTag("comment", comment.id)}${byline(comment)}: ${comment.body}`),
+    ...details.comments.map((comment) => `- ${idTag("comment", comment.id)}${byline(comment)}: ${body(comment.body)}`),
     `Failing checks: ${details.failingChecks.length}${omittedChecks}.`,
     ...details.failingChecks.map(formatCheck),
   ];
-  const text = sections.join("\n");
-  return text.length <= PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS ? text : `${text.slice(0, PULL_REQUEST_FEEDBACK_SUMMARY_LIMIT_CHARS - 40)}\n… [truncated; full data in details]`;
+  return sections.join("\n");
 }
 
 const THREAD_OWNER_QUERY = `query($id: ID!) {

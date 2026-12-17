@@ -65,7 +65,7 @@ Originally approved on 2026-06-30. Updated to describe the implemented `0.3.1` p
 | Tool | `edit_pull_request` | Update explicit PR metadata | Open PR only; preserve omitted title/body/draft fields; reconcile ambiguous outcomes |
 | Tool | `merge_pull_request` | Perform authorized guarded host merge | Expected-head lease, ready host policy, enabled explicit method; no cleanup/bypass |
 | Tool | `git_status` | Enumerate complete per-file status | Literal filters, same-repository worktree selection, snapshot-bound continuation, index/worktree states, operations, safe expectation fingerprints; no content returned or mutation |
-| Tool | `git_diff` | Inspect unstaged, staged, or captured ref-range changes | Optional merge base, literal root-relative filters, patch/stat/name-status output, same-repository worktree selector; redacted/escaped display capped at 1,000 lines / 32 KiB; no artifact or automatic diff collection |
+| Tool | `git_diff` | Inspect unstaged, staged, or captured ref-range changes | Optional merge base, literal root-relative filters, patch/stat/name-status output, same-repository worktree selector; redacted/escaped display capped at 2,000 lines / 48 KiB per page; no artifact or automatic diff collection |
 | Tool | `list_branches` | Discover local and cached remote-tracking refs | Bounded, read-only; optional kind/glob patterns filter before limits; includes upstream counts and occupancy |
 | Tool | `fetch_remote` | Refresh one remote's full branch cache | Optional stale tracking-ref pruning; no local-ref, tag, checkout, or upstream changes; files ref backend required |
 | Tool | `track_branch` | Join an existing remote branch | Narrow fetch, clean idle checkout, verified HEAD/upstream |

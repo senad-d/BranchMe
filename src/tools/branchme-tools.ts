@@ -122,6 +122,7 @@ const GitDiffParametersSchema = Type.Object(
     paths: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: GIT_WORKTREE_PATH_LIMIT_CHARS }), { minItems: 1, maxItems: GIT_DIFF_PATH_LIMIT, description: "Literal repository-root-relative file/directory filters; no glob/pathspec magic, parent traversal, or .git paths." })),
     contextLines: Type.Optional(Type.Integer({ minimum: 0, maximum: GIT_DIFF_CONTEXT_LIMIT, description: `Optional surrounding patch context, not an output length; omit for ${GIT_DIFF_CONTEXT_DEFAULT_LINES} lines. Range: 0–${GIT_DIFF_CONTEXT_LIMIT}.` })),
     worktreePath: Type.Optional(Type.String({ minLength: 1, maxLength: GIT_WORKTREE_PATH_LIMIT_CHARS, description: "Absolute root of another live worktree of the same repository; omit for the current one." })),
+    startLine: Type.Optional(Type.Integer({ minimum: 1, description: "Continue a truncated result: the startLine its notice names, with the other inputs unchanged." })),
   },
   { additionalProperties: false },
 );
