@@ -5,6 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { branchMeExtension } from "../src/extension.ts";
 import {
+  BRANCHME_NETWORK_TOOL_NAMES,
+  BRANCHME_READ_ONLY_TOOL_NAMES,
   BRANCHME_TOOL_NAMES,
   BRANCHME_COMMAND_NAME,
   BRANCH_STATUS_TOOL_NAME,
@@ -76,6 +78,19 @@ function pullRequestPayload(overrides = {}) {
     head: { ref: "feature/current" },
     base: { ref: "main" },
     ...overrides,
+  };
+}
+
+// The remote-tracking ref reads around a forced fetch: destination before (absent unless
+// `before`), the symbolic check, and the commit after.
+const TRACKING_HEAD = "d".repeat(40);
+function trackingRefRoutes(name, { before = null, after = TRACKING_HEAD } = {}) {
+  return {
+    [`for-each-ref\0--count=1\0--sort=refname\0--format=%(refname)%00%(objectname)\0refs/remotes/${name}`]: {
+      stdout: before === null ? "" : `refs/remotes/${name}\0${before}\n`,
+    },
+    [`symbolic-ref\0--quiet\0refs/remotes/${name}`]: { code: 1 },
+    [`rev-parse\0--verify\0refs/remotes/${name}^{commit}`]: { stdout: `${after}\n` },
   };
 }
 
@@ -1337,7 +1352,8 @@ test("fetch_branch has a strict optional schema and fetches the configured upstr
     ["rev-parse\0--abbrev-ref\0--symbolic-full-name\0@{u}"]: { stdout: "origin/main\n" },
     ["config\0--get\0branch.main.remote"]: { stdout: "origin\n" },
     ["config\0--get\0branch.main.merge"]: { stdout: "refs/heads/main\n" },
-    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0refs/heads/main:refs/remotes/origin/main"]: { stderr: "Fetched origin\n" },
+    ...trackingRefRoutes("origin/main"),
+    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0+refs/heads/main:refs/remotes/origin/main"]: { stderr: "Fetched origin\n" },
   });
   registerBranchMeTools(pi);
   const tool = toolByName(pi, FETCH_BRANCH_TOOL_NAME);
@@ -1358,17 +1374,20 @@ test("fetch_branch has a strict optional schema and fetches the configured upstr
     remote: "origin",
     remoteRef: "refs/heads/main",
     remoteTrackingRef: "refs/remotes/origin/main",
-    refspec: "refs/heads/main:refs/remotes/origin/main",
+    refspec: "+refs/heads/main:refs/remotes/origin/main",
     output: "Fetched origin",
+    previousHead: null,
+    head: TRACKING_HEAD,
+    rewritten: false,
   });
   assert.equal(output.content[0].text, "Fetched configured upstream remote origin for current branch main.");
-  assert.deepEqual(pi.calls.at(-1).args, [
+  assert.deepEqual(pi.calls.filter((call) => call.args[0] === "fetch").map((call) => call.args), [[
     "fetch",
     "--no-tags",
     "--no-recurse-submodules",
     "origin",
-    "refs/heads/main:refs/remotes/origin/main",
-  ]);
+    "+refs/heads/main:refs/remotes/origin/main",
+  ]]);
   assert.equal(pi.calls.some((call) => ["switch", "rebase", "merge", "push"].includes(call.args[0])), false);
 });
 
@@ -1376,7 +1395,8 @@ test("fetch_branch fetches an explicit remote branch without touching the curren
   const pi = makePi({
     ["rev-parse\0--show-toplevel"]: { stdout: "/repo\n" },
     ["remote\0get-url\0origin"]: { stdout: "https://github.com/senad-d/branchme.git\n" },
-    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0refs/heads/main:refs/remotes/origin/main"]: { stderr: "From github.com:senad-d/branchme\n" },
+    ...trackingRefRoutes("origin/main"),
+    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0+refs/heads/main:refs/remotes/origin/main"]: { stderr: "From github.com:senad-d/branchme\n" },
   });
   registerBranchMeTools(pi);
   const tool = toolByName(pi, FETCH_BRANCH_TOOL_NAME);
@@ -1389,15 +1409,18 @@ test("fetch_branch fetches an explicit remote branch without touching the curren
     branch: "main",
     remoteRef: "refs/heads/main",
     remoteTrackingRef: "refs/remotes/origin/main",
-    refspec: "refs/heads/main:refs/remotes/origin/main",
+    refspec: "+refs/heads/main:refs/remotes/origin/main",
     output: "From github.com:senad-d/branchme",
+    previousHead: null,
+    head: TRACKING_HEAD,
+    rewritten: false,
   });
   assert.equal(
     output.content[0].text,
     "Fetched origin/main into remote-tracking ref refs/remotes/origin/main without changing local branches.",
   );
   assert.equal(
-    pi.calls.some((call) => call.args[0] === "symbolic-ref" || call.args[0] === "config"),
+    pi.calls.some((call) => (call.args[0] === "symbolic-ref" && call.args.includes("HEAD")) || call.args[0] === "config"),
     false,
     "targeted fetch_branch must not read the current branch or its upstream configuration",
   );
@@ -1585,7 +1608,8 @@ test("public BranchMe tools propagate abort signals to git and fetch calls", asy
         ["rev-parse\0--abbrev-ref\0--symbolic-full-name\0@{u}"]: { stdout: "origin/main\n" },
         ["config\0--get\0branch.main.remote"]: { stdout: "origin\n" },
         ["config\0--get\0branch.main.merge"]: { stdout: "refs/heads/main\n" },
-        ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0refs/heads/main:refs/remotes/origin/main"]: { stdout: "Already up to date.\n" },
+        ...trackingRefRoutes("origin/main"),
+        ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0+refs/heads/main:refs/remotes/origin/main"]: { stdout: "Already up to date.\n" },
       },
     },
     {
@@ -1715,7 +1739,8 @@ test("public BranchMe tools fail on killed status, switch, fetch, pull, rebase, 
     ["rev-parse\0--abbrev-ref\0--symbolic-full-name\0@{u}"]: { stdout: "origin/main\n" },
     ["config\0--get\0branch.main.remote"]: { stdout: "origin\n" },
     ["config\0--get\0branch.main.merge"]: { stdout: "refs/heads/main\n" },
-    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0refs/heads/main:refs/remotes/origin/main"]: { code: 0, killed: true, stderr: "operation timed out\n" },
+    ...trackingRefRoutes("origin/main"),
+    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0+refs/heads/main:refs/remotes/origin/main"]: { code: 0, killed: true, stderr: "operation timed out\n" },
   });
   registerBranchMeTools(fetchPi);
   const fetchTool = toolByName(fetchPi, FETCH_BRANCH_TOOL_NAME);
@@ -2452,4 +2477,28 @@ test("pull_request redacts GitHub API errors", async () => {
       ),
     (error) => error instanceof Error && /HTTP 401/.test(error.message) && !/secret123/.test(error.message),
   );
+});
+
+test("exported tool classifications name registered tools and stay the lists a host mirrors", () => {
+  const registered = new Set(BRANCHME_TOOL_NAMES);
+  for (const names of [BRANCHME_READ_ONLY_TOOL_NAMES, BRANCHME_NETWORK_TOOL_NAMES]) {
+    assert.equal(new Set(names).size, names.length);
+    assert.deepEqual(names.filter((name) => !registered.has(name)), []);
+  }
+  // A rename or reclassification must show up here: hosts decide token access and read-only launches from these.
+  assert.deepEqual([...BRANCHME_READ_ONLY_TOOL_NAMES].sort(), [
+    "branch_status", "git_conflicts", "git_diff", "git_log", "git_show", "git_status", "list_branches", "list_pull_requests",
+    "list_remotes", "list_worktrees", "pull_request_checks", "pull_request_feedback", "pull_request_files", "pull_request_status",
+  ]);
+  assert.deepEqual([...BRANCHME_NETWORK_TOOL_NAMES].sort(), [
+    "edit_pull_request", "fetch_branch", "fetch_remote", "label_pull_request", "land_branch", "list_pull_requests", "merge_pull_request",
+    "pull_branch", "pull_request", "pull_request_checks", "pull_request_feedback", "pull_request_files", "pull_request_status",
+    "push_branch", "reply_pull_request_feedback", "track_branch", "update_from_base",
+  ]);
+  // Every tool that changes state is outside the read-only list.
+  const mutating = BRANCHME_TOOL_NAMES.filter((name) => !BRANCHME_READ_ONLY_TOOL_NAMES.includes(name));
+  assert.equal(mutating.length, BRANCHME_TOOL_NAMES.length - BRANCHME_READ_ONLY_TOOL_NAMES.length);
+  for (const name of ["commit_changes", "conclude_merge", "push_branch", "retire_branch", "merge_pull_request", "reply_pull_request_feedback"]) {
+    assert.ok(mutating.includes(name), name);
+  }
 });

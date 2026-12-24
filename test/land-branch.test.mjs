@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { landBranch, formatLandBranch } from "../src/git-landing.ts";
+import { branchMeVerdict } from "../src/structured-result.ts";
 import { registerBranchMeTools } from "../src/tools/branchme-tools.ts";
 import { LAND_BRANCH_TOOL_NAME, BRANCHME_TOOL_NAMES } from "../src/constants.ts";
 
@@ -246,6 +247,7 @@ test("unmerged source refuses all cleanup and target sync", async (t) => {
   assert.equal(receipt.worktree.outcome, "refused");
   assert.equal(receipt.branch.outcome, "refused");
   assert.equal(receipt.targetSync.mode, "not-run");
+  assert.equal(branchMeVerdict(receipt), "error");
   assert.equal(await head(f.root, `refs/heads/${sourceBranch}`), f.sourceHead);
   assert.equal(await head(f.root), f.before);
   await access(f.worktree);
@@ -262,6 +264,7 @@ test("untracked non-ignored file refuses removal and retirement but still syncs 
   assert.equal(receipt.branch.outcome, "refused");
   assert.equal(receipt.targetSync.mode, "pull-ff");
   assert.equal(receipt.targetSync.after, f.sourceHead);
+  assert.equal(branchMeVerdict(receipt), "partial_success");
   assert.equal(await head(f.root, `refs/heads/${sourceBranch}`), f.sourceHead);
   assert.equal(await readFile(join(f.worktree, "untracked.txt"), "utf8"), "preserve me\n");
 });
@@ -312,6 +315,34 @@ test("divergent unoccupied target is never force-updated and reports real unchan
   assert.equal(receipt.targetSync.before, divergent);
   assert.equal(receipt.targetSync.after, divergent);
   assert.deepEqual(receipt.targetSync.aheadBehind, { ahead: 1, behind: 1 });
+  // The target's remote-tracking ref was refreshed; only the local branch refused to move.
+  assert.equal(await head(f.root, "refs/remotes/origin/main"), f.sourceHead);
+  assert.match(
+    formatLandBranch(receipt),
+    /\nBlocked: the local target branch has commits its remote branch does not, so it cannot be fast-forwarded\.\nResolve: the receipt's targetSync\.aheadBehind counts them\./u,
+  );
+});
+
+test("a rewritten remote target replaces the cached tracking ref and landing proceeds on the fresh target", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.temporaryRoot, { recursive: true, force: true }));
+  // The cache holds a tip the remote no longer has: only a forced tracking update can refresh it.
+  await git(f.root, ["switch", "-c", "stale-cache"]);
+  await writeFile(join(f.root, "dropped"), "replaced on the remote\n");
+  await git(f.root, ["add", "dropped"]);
+  await git(f.root, ["commit", "-m", "tip the remote dropped"]);
+  const droppedTip = await head(f.root);
+  await git(f.root, ["update-ref", "refs/remotes/origin/main", droppedTip]);
+  await git(f.root, ["switch", "main"]);
+  await git(f.root, ["branch", "-D", "stale-cache"]);
+  assert.equal((await executeGit(f.root, ["merge-base", "--is-ancestor", droppedTip, f.sourceHead])).code, 1);
+
+  const receipt = await land(f);
+
+  await assertCleaned(f, receipt, "pull-ff");
+  assert.equal(await head(f.root, "refs/remotes/origin/main"), f.sourceHead);
+  assert.equal(receipt.targetSync.before, f.before);
+  assert.equal(receipt.targetSync.after, f.sourceHead);
 });
 
 test("fetch diagnostics are redacted in both receipt and summary", async (t) => {
@@ -525,6 +556,22 @@ test("PR landing keeps a local branch with commits the merged PR head lacks", as
   const receipt = await prLand(f);
   assert.equal(receipt.branch.outcome, "refused");
   assert.match(formatLandBranch(receipt), /has commits the merged PR head does not contain[\s\S]*\nResolve: report the branch and the PR/u);
+});
+
+test("PR landing reports a merged PR head this clone never fetched as unverifiable, not as extra local commits", async (t) => {
+  const f = await rewrittenFixture(t);
+  const unfetchedHead = "f".repeat(40);
+  const receipt = await prLand(f, { ...f.pr, head: { ...f.pr.head, sha: unfetchedHead } });
+  assert.equal(receipt.worktree.outcome, "refused");
+  assert.equal(receipt.branch.outcome, "refused");
+  assert.equal(receipt.targetSync.mode, "not-run");
+  assert.equal(branchMeVerdict(receipt), "error");
+  assert.equal(await head(f.root, `refs/heads/${sourceBranch}`), f.sourceHead);
+  assert.match(
+    formatLandBranch(receipt),
+    /The merged PR head ffffffffffff is not available in this clone, so the local source branch cannot be proven contained in it; landing refused to keep the branch\.\nBlocked: the pull request received commits this clone never fetched[^\n]*\nResolve: fetch_branch with branch set to the source branch/u,
+  );
+  assert.doesNotMatch(formatLandBranch(receipt), /has commits the merged PR head does not contain/u);
 });
 
 test("PR landing refuses open, unmerged, wrong-identity and unreachable-merge evidence", async (t) => {

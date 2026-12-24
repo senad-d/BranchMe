@@ -56,6 +56,11 @@ export function withStructuredResults(pi: ExtensionAPI, verdict: (details: unkno
   });
 }
 
+function isRefusedLandingPreflight(step: unknown): boolean {
+  const { step: name, outcome } = (step ?? {}) as { step?: unknown; outcome?: unknown };
+  return outcome === "refused" && (name === "cwd" || name === "fetch" || name === "ancestry");
+}
+
 /**
  * BranchMe outcomes that are not a throw and not the requested change either. Everything else,
  * reads included, is a success.
@@ -69,6 +74,7 @@ export function branchMeVerdict(details: unknown): ToolVerdict {
     checkout?: { outcome?: unknown };
     branch?: { outcome?: unknown };
     targetSync?: { mode?: unknown };
+    steps?: unknown;
   };
   // integrate_branch, update_from_base: the merge is left in progress for conclude_merge.
   if (d.status === "conflict_kept") return "partial_success";
@@ -76,6 +82,8 @@ export function branchMeVerdict(details: unknown): ToolVerdict {
   if (d.status === "conflict") return "error";
   // commit_changes was asked to commit and made none: cancelled, blocked or nothing to commit.
   if (d.action === "commit" && d.committed === undefined) return "error";
+  // land_branch refused before any cleanup (unsafe cwd, failed fetch, no merge proof): nothing changed.
+  if (Array.isArray(d.steps) && d.steps.some(isRefusedLandingPreflight)) return "error";
   // land_branch: a cleanup step was refused, or the target did not sync.
   const refused = [d.worktree?.outcome, d.checkout?.outcome, d.branch?.outcome].includes("refused");
   if (refused || d.targetSync?.mode === "failed") return "partial_success";

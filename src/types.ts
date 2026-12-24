@@ -389,6 +389,12 @@ export interface FetchBranchDetails {
   remoteTrackingRef: string;
   refspec: string;
   output: string;
+  /** Commit of the remote-tracking ref before the fetch; null when it did not exist. */
+  previousHead: string | null;
+  /** Commit of the remote-tracking ref after the fetch. */
+  head: string;
+  /** True when previousHead is not contained in head: the remote branch was rewritten (force-pushed). */
+  rewritten: boolean;
 }
 
 export interface FetchRemoteBranchDetails {
@@ -399,6 +405,12 @@ export interface FetchRemoteBranchDetails {
   remoteTrackingRef: string;
   refspec: string;
   output: string;
+  /** Commit of the remote-tracking ref before the fetch; null when it did not exist. */
+  previousHead: string | null;
+  /** Commit of the remote-tracking ref after the fetch. */
+  head: string;
+  /** True when previousHead is not contained in head: the remote branch was rewritten (force-pushed). */
+  rewritten: boolean;
 }
 
 export interface PullBranchDetails {
@@ -432,10 +444,15 @@ export interface PushBranchDetails {
   output: string;
   /** Full commit identity of the local HEAD that was pushed. */
   head: string;
-  /** Remote-tracking ref updated by the push, for example origin/feature/x. */
+  /** Remote-tracking ref of the pushed branch, for example origin/feature/x. */
   remoteTrackingRef: string;
-  /** Full commit identity of that remote-tracking ref after the push: the remote-visible HEAD. */
-  remoteHead: string;
+  /**
+   * Full commit identity of the pushed branch on the remote after the push, or null when
+   * this clone keeps no remote-tracking ref for it and the remote could not be asked.
+   */
+  remoteHead: string | null;
+  /** Where remoteHead was read: the remote-tracking ref the push updated, or the remote itself. */
+  remoteHeadSource: "remote-tracking-ref" | "ls-remote" | "unverified";
 }
 
 export type IntegrateBranchStatus = "already_integrated" | "fast_forward" | "merge_commit" | "conflict" | "conflict_kept";
@@ -555,6 +572,11 @@ export type ConcludeMergeAction = "conclude" | "abort";
 
 export interface ConcludeMergeToolInput {
   action: ConcludeMergeAction;
+  /**
+   * conclude only: exact unmerged paths without conflict markers whose current working-tree file
+   * is the intended resolution. Acknowledges undecided conflicts; never stages other paths.
+   */
+  keepUnmarked?: string[];
   /** Absolute root of another worktree of the same repository; omitted means the current one. */
   worktreePath?: string;
 }
@@ -576,6 +598,8 @@ export interface ConcludeMergeConcludedDetails {
   mergeHead: string;
   /** Exactly the formerly unmerged paths that were staged for the merge commit. */
   resolvedPaths: IntegrateBranchConflictPathEntry[];
+  /** The resolved paths without conflict markers that keepUnmarked confirmed as they were. */
+  keptUnmarkedPaths: IntegrateBranchConflictPathEntry[];
 }
 
 export interface ConcludeMergeAbortedDetails {
@@ -695,6 +719,8 @@ export interface PullRequestFeedbackComment {
   /** GraphQL node id; empty when GitHub did not return one. */
   id: string;
   author: string;
+  /** GitHub's author association (OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE, ...), when reported. */
+  association: string | null;
   /** True when the token's own user wrote it (Mission's earlier replies). */
   byViewer: boolean;
   createdAt: string;

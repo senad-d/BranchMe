@@ -42,7 +42,7 @@ const expectedBranchMeTools = [
   { name: "fetch_remote", properties: ["prune", "remote"], required: [] },
   { name: "track_branch", properties: ["branchName", "remote", "remoteBranch", "worktreePath"], required: ["branchName"] },
   { name: "update_from_base", properties: ["baseBranch", "keepConflicts", "remote", "worktreePath"], required: ["baseBranch"] },
-  { name: "conclude_merge", properties: ["action", "worktreePath"], required: ["action"], enums: { action: ["conclude", "abort"] } },
+  { name: "conclude_merge", properties: ["action", "keepUnmarked", "worktreePath"], required: ["action"], enums: { action: ["conclude", "abort"] } },
   { name: "pull_request_status", properties: ["headBranch", "number", "worktreePath"], required: [] },
   { name: "pull_request_feedback", properties: ["headBranch", "id", "number", "worktreePath"], required: [] },
   { name: "reply_pull_request_feedback", properties: ["body", "number", "resolve", "threadId"], required: ["number", "body"] },

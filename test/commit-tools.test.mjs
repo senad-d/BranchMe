@@ -54,6 +54,62 @@ async function withTempRepo(fn) {
   }
 }
 
+async function conflictedMerge(dir) {
+  await execFileAsync("git", ["switch", "-c", "topic"], { cwd: dir });
+  await writeFile(join(dir, "README.md"), "# Topic\n", "utf8");
+  await execFileAsync("git", ["commit", "-am", "docs: topic heading"], { cwd: dir });
+  await execFileAsync("git", ["switch", "-"], { cwd: dir });
+  await writeFile(join(dir, "README.md"), "# Base\n", "utf8");
+  await execFileAsync("git", ["commit", "-am", "docs: base heading"], { cwd: dir });
+  await assert.rejects(() => execFileAsync("git", ["merge", "--no-edit", "topic"], { cwd: dir }));
+}
+
+test("commit_changes refuses an explicit commit during a merge and points at conclude_merge", async () => {
+  await withTempRepo(async (dir) => {
+    await conflictedMerge(dir);
+    const calls = [];
+    const tool = routedCommitTool(createExecutor(calls));
+
+    await assert.rejects(
+      () => tool.execute("tool-call", { action: "commit", message: "feat: commit the markers" }, undefined, undefined, { cwd: dir, hasUI: false }),
+      /commit_changes refused: a merge is in progress[\s\S]*\nBlocked: [^\n]+\nResolve: [^\n]*conclude_merge/u,
+    );
+
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
+    await execFileAsync("git", ["rev-parse", "--verify", "MERGE_HEAD"], { cwd: dir });
+  });
+});
+
+test("commit_changes refuses a drafted commit during a merge before asking the model", async () => {
+  await withTempRepo(async (dir) => {
+    await conflictedMerge(dir);
+    let drafted = false;
+    const tool = createCommitChangesTool(createExecutor(), {
+      draftCommitMessage: async () => {
+        drafted = true;
+        return "feat: drafted during a merge";
+      },
+    });
+
+    await assert.rejects(
+      () => tool.execute("tool-call", { action: "commit" }, undefined, undefined, { cwd: dir, hasUI: false }),
+      /merge is in progress/u,
+    );
+    assert.equal(drafted, false);
+  });
+});
+
+test("commit_changes still gathers context during a merge", async () => {
+  await withTempRepo(async (dir) => {
+    await conflictedMerge(dir);
+    const tool = createCommitChangesTool(createExecutor());
+
+    const result = await tool.execute("tool-call", { action: "gather" }, undefined, undefined, { cwd: dir });
+
+    assert.equal(result.details.action, "gather");
+  });
+});
+
 test("createCommitChangesTool defines the commit_changes tool", () => {
   const tool = createCommitChangesTool(createExecutor());
 
@@ -154,7 +210,7 @@ test("commit_changes commit action cancels before mutation when confirmation is 
     assert.match(result.content[0].text, /cancelled/);
     assert.equal(result.details.action, "commit");
     assert.match(stdout, /\?\? feature\.ts/);
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
   });
 });
 
@@ -269,7 +325,7 @@ test("commit_changes message-less commit with unmatched paths fails before draft
     const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
 
     assert.match(status, /\?\? feature\.ts/);
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
   });
 });
 
@@ -294,7 +350,7 @@ test("commit_changes message-less commit creates a commit without terminating th
     assert.equal(result.details.committed.subject, "feat: add feature module");
     assert.deepEqual(result.details.draft, []);
     assert.equal(stdout.trim(), "feat: add feature module");
-    assert.ok(calls.some((call) => call.args[0] === "add"));
+    assert.ok(calls.some((call) => call.args.includes("add")));
   });
 });
 
@@ -356,7 +412,7 @@ test("commit_changes message-less commit returns no-changes without drafting or 
     assert.equal(result.terminate, undefined);
     assert.equal(result.details.action, "commit");
     assert.equal(result.details.hasChanges, false);
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
   });
 });
 
@@ -392,7 +448,7 @@ test("commit_changes message-less commit asks confirmation after drafting the ex
     assert.equal(confirmations.length, 1);
     assert.match(confirmations[0].body, /feat: add feature module/);
     assert.match(stdout, /\?\? feature\.ts/);
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
   });
 });
 
@@ -409,7 +465,7 @@ test("commit_changes message-less commit rejects invalid drafts before staging",
     const { stdout } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
 
     assert.match(stdout, /\?\? feature\.ts/);
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
   });
 });
 
@@ -424,7 +480,7 @@ test("commit_changes message-less commit fails without an active model before st
       /No active Pi model/,
     );
 
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
   });
 });
 
@@ -463,7 +519,7 @@ test("commit_changes message-less commit aborts before staging when status chang
 
     assert.match(stdout, /\?\? feature\.ts/);
     assert.match(stdout, /\?\? late\.ts/);
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
   });
 });
 
@@ -506,7 +562,7 @@ test("commit_changes message-less commit refuses sensitive files before drafting
     const { stdout } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
 
     assert.match(stdout, /\?\? \.env/);
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
   });
 });
 
@@ -529,7 +585,7 @@ test("commit_changes blocked commit leaves the agent loop active", async () => {
     assert.equal(result.content[0].text, "Commit blocked because potentially unsafe files were not approved.");
     assert.equal(result.terminate, undefined);
     assert.equal(result.details.action, "commit");
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
   });
 });
 
@@ -556,7 +612,7 @@ test("commit_changes commit action refuses unreadable changed files", { skip: pr
       const { stdout } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
 
       assert.match(stdout, /\?\? unreadable\.txt/);
-      assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+      assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
     } finally {
       await chmod(unreadablePath, 0o600).catch(() => {});
     }
@@ -684,7 +740,7 @@ test("commit_changes refuses a relative, missing, subdirectory or other-reposito
       const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: otherDir });
 
       assert.match(status, /\?\? feature\.ts/);
-      assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+      assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
     });
   });
 });

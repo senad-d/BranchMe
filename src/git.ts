@@ -2429,6 +2429,9 @@ export function validateBranchNameInput(branchName: unknown, label = "Branch nam
     throw new Error(`${label} cannot contain NUL, newline, or control characters.`);
   }
   if (/\s/u.test(branchName)) throw new Error(`${label} cannot contain whitespace.`);
+  // git check-ref-format --branch expands @{-N} to another branch's name, so the name
+  // acted on would differ from the one validated and reported. No ref name may hold "@{".
+  if (branchName.includes("@{")) throw new Error(`${label} cannot contain '@{'.`);
 }
 
 export async function validateBranchName(
@@ -2524,6 +2527,12 @@ async function rejectSymbolicLocalBranchRef(
     allowFailure: true,
   });
   if (symbolicRef.code === 0) {
+    if (fullRef.startsWith("refs/remotes/")) {
+      throw new Error(
+        `Remote-tracking ref ${safeWorktreeBranchLabel(branchName)} is symbolic; ` +
+        "a direct ref is required, because a write through it would move another ref.",
+      );
+    }
     throw new Error(
       `Local branch ${safeWorktreeBranchLabel(branchName)} is symbolic; ` +
       "retirement requires a verified direct local branch ref.",
@@ -2819,6 +2828,69 @@ export async function changeExistingLocalBranch(
   });
 }
 
+interface FetchedTrackingRef {
+  refspec: string;
+  output: string;
+  previousHead: string | null;
+  head: string;
+  rewritten: boolean;
+}
+
+// The old tip is still contained in the new one after a fast-forward. When containment
+// cannot be proven (the old commit is unreadable), the update is reported as a rewrite.
+async function trackingRefWasRewritten(
+  pi: Pick<ExtensionAPI, "exec">,
+  ctx: GitCommandContext,
+  previousHead: string | null,
+  head: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (previousHead === null || previousHead === head) return false;
+  try {
+    return !(await isCommitAncestor(pi, ctx, previousHead, head, signal));
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return true;
+  }
+}
+
+/**
+ * Fetches one remote branch into its remote-tracking ref. The refspec is forced: a
+ * remote-tracking ref mirrors the remote, so a rewritten (force-pushed) branch replaces it,
+ * as fetch_remote does, and the receipt reports the rewrite. A symbolic destination is refused
+ * first: a fetch writes through it, and a forced one would move the ref it points at.
+ * Local branch refs are never a destination here.
+ */
+async function fetchIntoTrackingRef(
+  pi: Pick<ExtensionAPI, "exec">,
+  ctx: GitCommandContext,
+  remote: string,
+  remoteRef: string,
+  trackingName: string,
+  signal?: AbortSignal,
+): Promise<FetchedTrackingRef> {
+  const destination = await inspectDirectRemoteTrackingRef(pi, ctx, trackingName, signal);
+  const previousHead = destination.status === "present" ? destination.objectId.toLowerCase() : null;
+  const refspec = `+${remoteRef}:refs/remotes/${trackingName}`;
+  const result = await runGit(
+    pi,
+    ctx,
+    ["fetch", "--no-tags", "--no-recurse-submodules", remote, refspec],
+    {
+      signal,
+      timeout: GIT_FETCH_TIMEOUT_MS,
+    },
+  );
+  const head = (await getRemoteTrackingRefCommit(pi, ctx, trackingName, signal)).toLowerCase();
+  return {
+    refspec,
+    output: safeOutput(result.stdout || result.stderr),
+    previousHead,
+    head,
+    rewritten: await trackingRefWasRewritten(pi, ctx, previousHead, head, signal),
+  };
+}
+
 export async function fetchCurrentBranch(
   pi: Pick<ExtensionAPI, "exec">,
   ctx: GitCommandContext,
@@ -2835,16 +2907,11 @@ export async function fetchCurrentBranch(
     }
 
     const trackingRef = remoteTrackingRef(target.upstream, target.remote);
-    const refspec = `${target.remoteRef}:${trackingRef}`;
-    const result = await runGit(
-      pi,
-      rootCtx,
-      ["fetch", "--no-tags", "--no-recurse-submodules", target.remote, refspec],
-      {
-        signal,
-        timeout: GIT_FETCH_TIMEOUT_MS,
-      },
-    );
+    // @{u} resolves through a symbolic tracking ref. When it names another ref than the default
+    // mapping of the configured upstream, that default ref must not be the alias that led there.
+    const defaultTracking = `${target.remote}/${target.remoteRef.slice("refs/heads/".length)}`;
+    if (defaultTracking !== target.upstream) await inspectDirectRemoteTrackingRef(pi, rootCtx, defaultTracking, signal);
+    const fetched = await fetchIntoTrackingRef(pi, rootCtx, target.remote, target.remoteRef, target.upstream, signal);
 
     return {
       repoRoot,
@@ -2853,8 +2920,11 @@ export async function fetchCurrentBranch(
       remote: safeDetail(target.remote),
       remoteRef: safeDetail(target.remoteRef),
       remoteTrackingRef: safeDetail(trackingRef),
-      refspec: safeDetail(refspec),
-      output: safeOutput(result.stdout || result.stderr),
+      refspec: safeDetail(fetched.refspec),
+      output: fetched.output,
+      previousHead: fetched.previousHead,
+      head: fetched.head,
+      rewritten: fetched.rewritten,
     };
   });
 }
@@ -2919,16 +2989,7 @@ export async function fetchRemoteBranchWithinQueue(
 
     const remoteRef = `refs/heads/${branch}`;
     const trackingRef = `refs/remotes/${remote}/${branch}`;
-    const refspec = `${remoteRef}:${trackingRef}`;
-    const result = await runGit(
-      pi,
-      rootCtx,
-      ["fetch", "--no-tags", "--no-recurse-submodules", remote, refspec],
-      {
-        signal,
-        timeout: GIT_FETCH_TIMEOUT_MS,
-      },
-    );
+    const fetched = await fetchIntoTrackingRef(pi, rootCtx, remote, remoteRef, `${remote}/${branch}`, signal);
 
     return {
       repoRoot,
@@ -2936,8 +2997,11 @@ export async function fetchRemoteBranchWithinQueue(
       branch: safeDetail(branch),
       remoteRef: safeDetail(remoteRef),
       remoteTrackingRef: safeDetail(trackingRef),
-      refspec: safeDetail(refspec),
-      output: safeOutput(result.stdout || result.stderr),
+      refspec: safeDetail(fetched.refspec),
+      output: fetched.output,
+      previousHead: fetched.previousHead,
+      head: fetched.head,
+      rewritten: fetched.rewritten,
     };
 }
 
@@ -3046,6 +3110,48 @@ export async function rebaseCurrentBranch(
   });
 }
 
+interface PushedRemoteHead {
+  head: string | null;
+  source: PushBranchDetails["remoteHeadSource"];
+}
+
+/**
+ * A clone whose fetch refspec does not map the pushed branch (git clone --single-branch,
+ * which --depth implies) keeps no remote-tracking ref for it. The push already succeeded,
+ * so the receipt asks the remote instead of failing; an unanswered question leaves it null.
+ */
+async function readPushedRemoteHead(
+  pi: Pick<ExtensionAPI, "exec">,
+  ctx: GitCommandContext,
+  target: PushTarget,
+  remoteTrackingRef: string,
+  signal?: AbortSignal,
+): Promise<PushedRemoteHead> {
+  try {
+    return { head: await getRemoteTrackingRefCommit(pi, ctx, remoteTrackingRef, signal), source: "remote-tracking-ref" };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+  }
+  let listed: GitExecResult;
+  try {
+    listed = await runGit(pi, ctx, ["ls-remote", "--refs", "--", target.remote, target.remoteRef], {
+      signal,
+      timeout: GIT_FETCH_TIMEOUT_MS,
+      allowFailure: true,
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return { head: null, source: "unverified" };
+  }
+  for (const line of listed.code === 0 ? listed.stdout.split("\n") : []) {
+    const [objectId, ref] = line.split("\t");
+    if (ref === target.remoteRef && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(objectId)) {
+      return { head: objectId.toLowerCase(), source: "ls-remote" };
+    }
+  }
+  return { head: null, source: "unverified" };
+}
+
 export async function pushCurrentBranch(
   pi: Pick<ExtensionAPI, "exec">,
   ctx: GitCommandContext,
@@ -3065,7 +3171,7 @@ export async function pushCurrentBranch(
     // back is the remote-visible HEAD the receipt proves, without another fetch.
     const remoteTrackingRef = `${target.remote}/${target.remoteRef.replace(/^refs\/heads\//u, "")}`;
     const head = await getVerifiedRefCommit(pi, rootCtx, "HEAD", "HEAD", signal);
-    const remoteHead = await getRemoteTrackingRefCommit(pi, rootCtx, remoteTrackingRef, signal);
+    const remote = await readPushedRemoteHead(pi, rootCtx, target, remoteTrackingRef, signal);
 
     return {
       repoRoot,
@@ -3078,7 +3184,8 @@ export async function pushCurrentBranch(
       output: safeOutput(result.stdout || result.stderr),
       head,
       remoteTrackingRef: safeDetail(remoteTrackingRef),
-      remoteHead,
+      remoteHead: remote.head,
+      remoteHeadSource: remote.source,
     };
   });
 }

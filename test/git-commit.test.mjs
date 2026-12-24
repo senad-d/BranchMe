@@ -43,7 +43,7 @@ function createExecutor(calls = []) {
 async function execReleasingIndexLock(executor, lockPath, command, args, options) {
   const result = await executor.exec(command, args, options);
   // Release only after staging encounters the real lock, regardless of preflight timing.
-  if (args[0] === "add" && result.code !== 0 && /index\.lock': File exists/u.test(result.stderr)) {
+  if (args.includes("add") && result.code !== 0 && /index\.lock': File exists/u.test(result.stderr)) {
     await rm(lockPath);
   }
   return result;
@@ -205,7 +205,7 @@ test("createCommit stages gathered changes and creates a commit", async () => {
     assert.equal(result.subject, "feat: add feature module");
     assert.equal(stdout.trim(), "feat: add feature module");
     const calledArgs = calls.map((call) => call.args.join(" "));
-    assert.ok(calledArgs.some((args) => args.startsWith("add -A -- ") && args.includes("feature.ts")));
+    assert.ok(calledArgs.some((args) => args.startsWith("--literal-pathspecs add -A -- ") && args.includes("feature.ts")));
     assert.ok(calledArgs.includes("status --porcelain=v1"));
     assert.ok(calledArgs.includes("commit -m feat: add feature module"));
   });
@@ -233,7 +233,7 @@ test("createCommit rejects high-confidence tokens in .env.* files before staging
       (error) => error instanceof CommitError && error.code === "unsafe-sensitive-files",
     );
 
-    assert.equal(calls.some((call) => call.args[0] === "add"), false);
+    assert.equal(calls.some((call) => call.args.includes("add")), false);
     const { stdout } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
     assert.match(stdout, /\?\? \.env\.local/);
   });
@@ -247,7 +247,7 @@ test("createCommit stages gathered paths without adding late unscanned files", a
 
     const executor = {
       async exec(command, args, options = {}) {
-        if (args[0] === "add") {
+        if (args.includes("add")) {
           await writeFile(join(dir, ".env"), "TOKEN=late-secret\n", "utf8");
         }
         return baseExecutor.exec(command, args, options);
@@ -261,7 +261,7 @@ test("createCommit stages gathered paths without adding late unscanned files", a
     assert.match(committedFiles, /feature\.ts/);
     assert.doesNotMatch(committedFiles, /\.env/);
     assert.match(status, /\?\? \.env/);
-    assert.ok(calls.some((call) => call.args[0] === "add" && call.args.includes("feature.ts") && !call.args.includes(".env")));
+    assert.ok(calls.some((call) => call.args.includes("add") && call.args.includes("feature.ts") && !call.args.includes(".env")));
   });
 });
 
@@ -278,7 +278,7 @@ test("createCommit with paths commits only the listed paths", async () => {
     assert.match(committedFiles, /feature\.ts/);
     assert.doesNotMatch(committedFiles, /notes\.md/);
     assert.match(status, /\?\? notes\.md/);
-    assert.ok(calls.some((call) => call.args[0] === "add" && call.args.includes("feature.ts") && !call.args.includes("notes.md")));
+    assert.ok(calls.some((call) => call.args.includes("add") && call.args.includes("feature.ts") && !call.args.includes("notes.md")));
   });
 });
 
@@ -307,6 +307,108 @@ test("createCommit with paths stages listed deletions and renames like unscoped 
   });
 });
 
+async function committedPaths(dir) {
+  const { stdout } = await execFileAsync("git", ["show", "--name-only", "--format=", "HEAD"], { cwd: dir });
+  return stdout.split("\n").filter(Boolean).sort((a, b) => a.localeCompare(b));
+}
+
+test("createCommit with paths treats glob characters in file names literally", { skip: process.platform === "win32" }, async () => {
+  await withTempRepo(async (dir) => {
+    await writeFile(join(dir, "README.md"), "# Changed, not approved\n", "utf8");
+    await writeFile(join(dir, "notes.md"), "# Untracked, not approved\n", "utf8");
+    await writeFile(join(dir, ".env"), "TOKEN=never-scanned\n", "utf8");
+    await writeFile(join(dir, "*"), "the only approved file\n", "utf8");
+
+    await createCommit(createExecutor(), { cwd: dir, message: "feat: add star file", paths: ["*"] });
+    const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
+
+    assert.deepEqual(await committedPaths(dir), ["*"]);
+    assert.match(status, /^ M README\.md$/m);
+    assert.match(status, /^\?\? \.env$/m);
+    assert.match(status, /^\?\? notes\.md$/m);
+  });
+});
+
+test("createCommit with paths does not widen a bracketed file name to its character class", async () => {
+  await withTempRepo(async (dir) => {
+    await mkdir(join(dir, "app", "[slug]"), { recursive: true });
+    await mkdir(join(dir, "app", "s"), { recursive: true });
+    await writeFile(join(dir, "app", "[slug]", "page.ts"), "export const approved = true;\n", "utf8");
+    await writeFile(join(dir, "app", "s", "page.ts"), "export const approved = false;\n", "utf8");
+
+    await createCommit(createExecutor(), { cwd: dir, message: "feat: add slug page", paths: ["app/[slug]/page.ts"] });
+    const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1", "-uall"], { cwd: dir });
+
+    assert.deepEqual(await committedPaths(dir), ["app/[slug]/page.ts"]);
+    assert.match(status, /^\?\? app\/s\/page\.ts$/m);
+  });
+});
+
+test("createCommit stages the deletion of a bracketed file name without removing its matches", async () => {
+  await withTempRepo(async (dir) => {
+    await writeFile(join(dir, "[ab].txt"), "bracketed\n", "utf8");
+    await writeFile(join(dir, "a.txt"), "kept\n", "utf8");
+    await execFileAsync("git", ["add", "--", ":(literal)[ab].txt", "a.txt"], { cwd: dir });
+    await execFileAsync("git", ["commit", "-m", "chore: add bracket fixtures"], { cwd: dir });
+    await rm(join(dir, "[ab].txt"));
+
+    await createCommit(createExecutor(), { cwd: dir, message: "chore: remove bracketed file", paths: ["[ab].txt"] });
+    const { stdout: tracked } = await execFileAsync("git", ["ls-files"], { cwd: dir });
+
+    assert.deepEqual(await committedPaths(dir), ["[ab].txt"]);
+    assert.match(tracked, /^a\.txt$/m);
+  });
+});
+
+async function conflictedMerge(dir) {
+  await execFileAsync("git", ["switch", "-c", "topic"], { cwd: dir });
+  await writeFile(join(dir, "README.md"), "# Topic\n", "utf8");
+  await execFileAsync("git", ["commit", "-am", "docs: topic heading"], { cwd: dir });
+  await execFileAsync("git", ["switch", "-"], { cwd: dir });
+  await writeFile(join(dir, "README.md"), "# Base\n", "utf8");
+  await execFileAsync("git", ["commit", "-am", "docs: base heading"], { cwd: dir });
+  await assert.rejects(() => execFileAsync("git", ["merge", "--no-edit", "topic"], { cwd: dir }));
+}
+
+test("createCommit refuses while a merge is in progress and leaves it open", async () => {
+  await withTempRepo(async (dir) => {
+    await conflictedMerge(dir);
+    const calls = [];
+    const { stdout: headBefore } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: dir });
+
+    await assert.rejects(
+      () => createCommit(createExecutor(calls), { cwd: dir, message: "feat: conclude the merge by accident" }),
+      (error) => error instanceof CommitError && error.code === "operation-in-progress" &&
+        /merge is in progress.*must be completed or aborted first/u.test(error.message),
+    );
+
+    const { stdout: headAfter } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: dir });
+    const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
+    assert.equal(headAfter, headBefore);
+    assert.match(status, /^UU README\.md$/m);
+    await execFileAsync("git", ["rev-parse", "--verify", "MERGE_HEAD"], { cwd: dir });
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
+  });
+});
+
+test("createCommit refuses unmerged paths left behind without an operation", async () => {
+  await withTempRepo(async (dir) => {
+    await writeFile(join(dir, "README.md"), "# Stashed\n", "utf8");
+    await execFileAsync("git", ["stash"], { cwd: dir });
+    await writeFile(join(dir, "README.md"), "# Committed\n", "utf8");
+    await execFileAsync("git", ["commit", "-am", "docs: committed heading"], { cwd: dir });
+    await assert.rejects(() => execFileAsync("git", ["stash", "pop"], { cwd: dir }));
+    const calls = [];
+
+    await assert.rejects(
+      () => createCommit(createExecutor(calls), { cwd: dir, message: "docs: commit the conflict markers" }),
+      (error) => error instanceof CommitError && error.code === "unmerged-paths" && /README\.md/u.test(error.message),
+    );
+
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
+  });
+});
+
 test("createCommit with paths refuses empty and unmatched path lists before staging", async () => {
   await withTempRepo(async (dir) => {
     const calls = [];
@@ -321,7 +423,7 @@ test("createCommit with paths refuses empty and unmatched path lists before stag
       (error) => error instanceof CommitError && error.code === "paths-not-changed" && /missing\.ts/.test(error.message),
     );
 
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
     const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
     assert.match(status, /\?\? feature\.ts/);
   });
@@ -339,7 +441,7 @@ test("createCommit with paths refuses staged changes outside the listed paths", 
       (error) => error instanceof CommitError && error.code === "unlisted-staged-changes" && /staged\.ts/.test(error.message),
     );
 
-    assert.equal(calls.some((call) => call.args[0] === "add" || call.args[0] === "commit"), false);
+    assert.equal(calls.some((call) => call.args.includes("add") || call.args[0] === "commit"), false);
     const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
     assert.match(status, /A  staged\.ts/);
     assert.match(status, /\?\? feature\.ts/);
@@ -419,7 +521,7 @@ test("createCommit rechecks unsafe file content before staging", async () => {
       (error) => error instanceof CommitError && error.code === "unsafe-sensitive-files",
     );
 
-    assert.equal(calls.some((call) => call.args[0] === "add"), false);
+    assert.equal(calls.some((call) => call.args.includes("add")), false);
     const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
     assert.match(status, /\?\? feature\.ts/);
   });
@@ -436,7 +538,7 @@ test("createCommit rejects oversized high-confidence secret content before stagi
       (error) => error instanceof CommitError && error.code === "unsafe-sensitive-files",
     );
 
-    assert.equal(calls.some((call) => call.args[0] === "add"), false);
+    assert.equal(calls.some((call) => call.args.includes("add")), false);
     const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
     assert.match(status, /\?\? large-leaked-key\.ts/);
   });
@@ -454,7 +556,7 @@ test("createCommit rejects generated high-confidence secret content before stagi
       (error) => error instanceof CommitError && error.code === "unsafe-sensitive-files",
     );
 
-    assert.equal(calls.some((call) => call.args[0] === "add"), false);
+    assert.equal(calls.some((call) => call.args.includes("add")), false);
     const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1", "-uall"], { cwd: dir });
     assert.match(status, /\?\? dist\/bundle\.js/);
   });
@@ -474,7 +576,7 @@ test("createCommit rejects renamed high-confidence secret content before staging
       (error) => error instanceof CommitError && error.code === "unsafe-sensitive-files",
     );
 
-    assert.equal(calls.some((call) => call.args[0] === "add"), false);
+    assert.equal(calls.some((call) => call.args.includes("add")), false);
     const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
     assert.match(status, /R  \.env -> app-config\.txt/);
   });
@@ -496,7 +598,7 @@ test("createCommit rejects unreadable changed files before staging", { skip: pro
           /unreadable changed files/.test(error.message),
       );
 
-      assert.equal(calls.some((call) => call.args[0] === "add"), false);
+      assert.equal(calls.some((call) => call.args.includes("add")), false);
       const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
       assert.match(status, /\?\? unreadable\.txt/);
     } finally {
@@ -523,7 +625,7 @@ test("createCommit aborts before staging when git status changed after context g
       (error) => error instanceof CommitError && error.code === "working-tree-changed",
     );
 
-    assert.equal(calls.some((call) => call.args[0] === "add"), false);
+    assert.equal(calls.some((call) => call.args.includes("add")), false);
     const { stdout: status } = await execFileAsync("git", ["status", "--porcelain=v1"], { cwd: dir });
     assert.match(status, /\?\? feature\.ts/);
   });
@@ -560,7 +662,7 @@ test("createCommit waits for another process's index.lock and fails with the loc
 
     const { stdout } = await execFileAsync("git", ["log", "-1", "--pretty=%s"], { cwd: dir });
     assert.equal(stdout.trim(), "feat: add feature module");
-    assert.ok(calls.filter((call) => call.args[0] === "add").length > 1, "the stage must have retried");
+    assert.ok(calls.filter((call) => call.args.includes("add")).length > 1, "the stage must have retried");
 
     await writeFile(join(dir, "other.ts"), "export const other = true;\n", "utf8");
     await writeFile(lockPath, "", "utf8");

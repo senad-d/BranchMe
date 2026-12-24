@@ -40,6 +40,36 @@ test("host merge refuses changed heads, blocked/unknown policy, draft PRs and di
   }
 });
 
+test("a refused host merge names every readiness fact that blocks it", async () => {
+  const policy = (overrides) => json({ data: { repository: { pullRequest: {
+    headRefOid: HEAD, baseRefOid: BASE, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "APPROVED",
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, ...overrides,
+  } } } });
+  const graphql = (overrides) => (url) => url.endsWith("/graphql") ? policy(overrides) : undefined;
+  const scenarios = [
+    [graphql({ mergeStateStatus: "BEHIND" }), "mergeState=BEHIND"],
+    [graphql({ mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" }), "mergeable=UNKNOWN (GitHub is still computing it; retry shortly); mergeState=UNKNOWN"],
+    [graphql({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }), "mergeable=CONFLICTING; mergeState=DIRTY"],
+    [graphql({ mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] } }), "mergeState=BLOCKED; reviewDecision=REVIEW_REQUIRED; checks=PENDING"],
+    [graphql({ headRefOid: "d".repeat(40) }), "head or base moved during inspection"],
+  ];
+  for (const [onRequest, blockers] of scenarios) {
+    const f = githubFixture();
+    f.onRequest = onRequest;
+    await assert.rejects(mergePullRequest(f.client, { number: 7, expectedHead: HEAD, mergeMethod: "squash" }), (error) => {
+      assert.equal(error.message, `Host readiness is blocked, unknown, or stale (${blockers}); inspect pull_request_checks. No merge/bypass was attempted.`);
+      return true;
+    });
+    assert.equal(f.requests.some((item) => item.method === "PUT"), false);
+  }
+  const unavailable = githubFixture();
+  unavailable.onRequest = (url) => url.endsWith("/graphql") ? json({ errors: [{}] }) : undefined;
+  await assert.rejects(
+    mergePullRequest(unavailable.client, { number: 7, expectedHead: HEAD, mergeMethod: "squash" }),
+    /Host readiness is blocked, unknown, or stale \(readiness unavailable: .*complete PR readiness information.*\); inspect pull_request_checks\./u,
+  );
+});
+
 test("ambiguous merge responses are reconciled by reading status, with no second merge request", async () => {
   const f = githubFixture();
   f.onRequest = (url, init, state) => {

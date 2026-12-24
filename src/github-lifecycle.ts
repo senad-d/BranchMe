@@ -70,8 +70,20 @@ async function reconcileEdit(client: GitHubClient, input: EditPullRequestInput, 
   } catch { /* Preserve the uncertain mutation outcome in the caller. */ }
   return null;
 }
+/** Every readiness fact that keeps the host merge from being attempted, in the host's own terms. */
+function mergeBlockers(policy: Awaited<ReturnType<typeof getPullRequestPolicy>>, before: Awaited<ReturnType<typeof getGitHubPullRequest>>): string[] {
+  if (!policy.available) return [`readiness unavailable: ${policy.reason ?? "no reason reported"}`];
+  const blockers: string[] = [];
+  if (policy.head !== before.headSha || policy.base !== before.baseSha) blockers.push("head or base moved during inspection");
+  if (policy.mergeable !== "MERGEABLE") blockers.push(`mergeable=${policy.mergeable}${policy.mergeable === "UNKNOWN" ? " (GitHub is still computing it; retry shortly)" : ""}`);
+  if (policy.mergeState !== "CLEAN") blockers.push(`mergeState=${policy.mergeState}`);
+  if (policy.reviewDecision !== null && policy.reviewDecision !== "APPROVED") blockers.push(`reviewDecision=${policy.reviewDecision}`);
+  if (policy.rollup !== null && policy.rollup !== "SUCCESS") blockers.push(`checks=${policy.rollup}`);
+  return blockers;
+}
 function requireMergePolicy(policy: Awaited<ReturnType<typeof getPullRequestPolicy>>, before: Awaited<ReturnType<typeof getGitHubPullRequest>>): void {
-  if (!policy.available || policy.head !== before.headSha || policy.base !== before.baseSha || policy.mergeable !== "MERGEABLE" || policy.mergeState !== "CLEAN" || (policy.reviewDecision !== null && policy.reviewDecision !== "APPROVED") || (policy.rollup !== null && policy.rollup !== "SUCCESS")) throw new Error("Host readiness is blocked, unknown, or stale; inspect pull_request_checks. No merge/bypass was attempted.");
+  const blockers = mergeBlockers(policy, before);
+  if (blockers.length > 0) throw new Error(`Host readiness is blocked, unknown, or stale (${blockers.join("; ")}); inspect pull_request_checks. No merge/bypass was attempted.`);
 }
 export async function mergePullRequest(client: GitHubClient, input: MergePullRequestInput) {
   validateKeys(input, ["number", "expectedHead", "mergeMethod"]); positiveNumber(input.number);

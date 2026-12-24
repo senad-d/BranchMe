@@ -93,12 +93,15 @@ test("gatherGitContext labels a detached HEAD with its short commit", async () =
   });
 });
 
-test("isKnownSecretPath allows dotenv variant files by path", () => {
+test("isKnownSecretPath allows dotenv variant files by path, except machine-local ones", () => {
   assert.equal(isKnownSecretPath(".env"), true);
   assert.equal(isKnownSecretPath(".envrc"), true);
   assert.equal(isKnownSecretPath(".env.example"), false);
-  assert.equal(isKnownSecretPath("config/.env.local"), false);
   assert.equal(isKnownSecretPath("config/.env.production"), false);
+  assert.equal(isKnownSecretPath(".env.local"), true);
+  assert.equal(isKnownSecretPath("config/.env.local"), true);
+  assert.equal(isKnownSecretPath("apps/web/.env.development.local"), true);
+  assert.equal(isKnownSecretPath(".env.localhost"), false);
 });
 
 test("parseNameStatusZ handles renamed paths with spaces", () => {
@@ -203,7 +206,7 @@ test("gatherGitContext disables external diff and textconv commands", async () =
 
     const calls = [];
     await gatherGitContext(createExecutor(calls), { cwd: dir });
-    const diffCalls = calls.filter((call) => call.args[0] === "diff");
+    const diffCalls = calls.filter((call) => call.args.includes("diff"));
 
     assert.ok(diffCalls.length > 0);
     assert.ok(diffCalls.every((call) => call.args.includes("--no-ext-diff")));

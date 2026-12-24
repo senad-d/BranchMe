@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.3 - Unreleased
+
+- `commit_changes` passes changed paths to Git as literal pathspecs. Before, a changed file named `*` committed every change and skipped the secret check for the rest, and `app/[slug]/page.ts` also committed `app/s/page.ts`, although `paths` is documented as an exact allowlist.
+- `commit_changes` refuses to commit while a merge, rebase, cherry-pick or revert is in progress or unmerged paths remain. Before, a commit during a kept merge recorded the conflict markers as resolved and concluded the merge without `conclude_merge`'s checks.
+- `commit_changes` treats `.env.local` and other `.env.*.local` files as secret paths. Other `.env.*` variants such as `.env.example` stay allowed by path.
+- `conclude_merge` refuses an unmerged path without conflict markers while its working file is still the version Git left: the surviving file when one side deleted it, or our side when Git merged it as binary. Delete the file, replace it, or name its exact path in the new `keepUnmarked` list to keep it. Before, such a conflict was staged and committed without anyone choosing a side.
+- `push_branch` no longer fails after a successful push in a clone that keeps no remote-tracking ref for the branch (`git clone --single-branch`, which `--depth` implies). The receipt reads the head from the remote with `git ls-remote`; `remoteHeadSource` says where it came from, and `remoteHead` is `null` when the remote could not be asked.
+- `fetch_branch`, `track_branch`, `update_from_base` and `land_branch` force the update of the remote-tracking ref they fetch, as `fetch_remote` already did. Before, a force-pushed remote branch was rejected as non-fast-forward and got the guidance for a rejected push. The fetch result now carries `previousHead`, `head` and `rewritten`, and `update_from_base` reports a rewritten base in `details.base` and in its text. Local branches are still only fast-forwarded: a target sync that `land_branch` cannot fast-forward gets its own `Blocked:`/`Resolve:` lines.
+- `fetch_branch` refuses a symbolic remote-tracking destination before fetching, like the other fetch tools, and its upstream form refuses an upstream that resolves through a symbolic tracking ref.
+- Branch, remote and base names that contain `@{` are refused. Before, `create_branch("@{-1}")` created a branch with the previous branch's name and reported `@{-1}`.
+- `land_branch` refused before any cleanup reports the structured verdict `error`, not `partial_success`. With a pull request number it now says when the merged PR head was never fetched into this clone, where it used to report local commits the PR lacks.
+- A relative-path `origin` such as `backups/repo.git` is no longer read as the GitHub repository `backups/repo`. The `owner/repo` shorthand is accepted from `GITHUB_REPOSITORY` only.
+- `merge_pull_request` names each readiness fact that blocks the merge (`mergeable`, `mergeState`, `reviewDecision`, `checks`), and the explicit-base `rebase_branch` text carries the warning that the rewritten branch cannot be force-pushed.
+- `pull_request` and `reply_pull_request_feedback` refuse text that contains the active token or a high-confidence secret before any request, as `edit_pull_request` already did.
+- `pull_request_feedback` shows GitHub's author association after each author (`@alice [MEMBER]`) and labels bodies, annotations and log tails as untrusted text.
+- `src/constants.ts` exports `BRANCHME_READ_ONLY_TOOL_NAMES` and `BRANCHME_NETWORK_TOOL_NAMES` for hosts that decide token access or read-only launches per agent.
+- `BRANCHME_DOTENV_TOKEN=false` in the process environment turns off the repository `.env` token fallback. BranchMe then takes a GitHub token from the process environment only: the automatic related-PR lookup makes no request, GitHub tools refuse with guidance, and network Git gets no token helper. A host that gives a token only to some sessions can set it for the rest. The switch is never read from `.env`, and the fallback stays on by default.
+- `SECURITY.md` no longer says `integrate_branch` refuses untracked files; it has not since 0.3.18.
+
 ## 0.4.2 - Unreleased
 
 - `git_diff` returns larger pages and reports `nextLine` so callers can continue reading with `startLine`.

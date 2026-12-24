@@ -66,6 +66,19 @@ function makePi(routes) {
   };
 }
 
+// The remote-tracking ref reads around a forced fetch: destination before (absent unless
+// `before`), the symbolic check, and the commit after.
+const TRACKING_HEAD = "d".repeat(40);
+function trackingRefRoutes(name, { before = null, after = TRACKING_HEAD } = {}) {
+  return {
+    [`for-each-ref\0--count=1\0--sort=refname\0--format=%(refname)%00%(objectname)\0refs/remotes/${name}`]: {
+      stdout: before === null ? "" : `refs/remotes/${name}\0${before}\n`,
+    },
+    [`symbolic-ref\0--quiet\0refs/remotes/${name}`]: { code: 1 },
+    [`rev-parse\0--verify\0refs/remotes/${name}^{commit}`]: { stdout: `${after}\n` },
+  };
+}
+
 const ctx = { cwd: "/repo" };
 const detailedStatusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=normal"];
 const ignoredWorktreeStatusArgs = [
@@ -3316,7 +3329,8 @@ test("fetchCurrentBranch fetches the current branch's configured upstream remote
     ["rev-parse\0--abbrev-ref\0--symbolic-full-name\0@{u}"]: { stdout: "origin/main\n" },
     ["config\0--get\0branch.main.remote"]: { stdout: "origin\n" },
     ["config\0--get\0branch.main.merge"]: { stdout: "refs/heads/main\n" },
-    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0refs/heads/main:refs/remotes/origin/main"]: { stderr: "From github.com:senad-d/branchme\n" },
+    ...trackingRefRoutes("origin/main"),
+    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0+refs/heads/main:refs/remotes/origin/main"]: { stderr: "From github.com:senad-d/branchme\n" },
   });
 
   const details = await fetchCurrentBranch(pi, ctx);
@@ -3328,17 +3342,21 @@ test("fetchCurrentBranch fetches the current branch's configured upstream remote
     remote: "origin",
     remoteRef: "refs/heads/main",
     remoteTrackingRef: "refs/remotes/origin/main",
-    refspec: "refs/heads/main:refs/remotes/origin/main",
+    refspec: "+refs/heads/main:refs/remotes/origin/main",
     output: "From github.com:senad-d/branchme",
+    previousHead: null,
+    head: TRACKING_HEAD,
+    rewritten: false,
   });
-  assert.deepEqual(pi.calls.at(-1).args, [
+  const fetchCalls = pi.calls.filter((call) => call.args[0] === "fetch");
+  assert.deepEqual(fetchCalls.map((call) => call.args), [[
     "fetch",
     "--no-tags",
     "--no-recurse-submodules",
     "origin",
-    "refs/heads/main:refs/remotes/origin/main",
-  ]);
-  assert.equal(pi.calls.at(-1).options.timeout, 120_000);
+    "+refs/heads/main:refs/remotes/origin/main",
+  ]]);
+  assert.equal(fetchCalls[0].options.timeout, 120_000);
   assert.equal(pi.calls.some((call) => ["switch", "rebase", "merge", "push"].includes(call.args[0])), false);
 });
 
@@ -3371,7 +3389,8 @@ test("fetchRemoteBranch fetches an explicit remote branch without reading the cu
     ["rev-parse\0--show-toplevel"]: { stdout: "/repo\n" },
     ["check-ref-format\0--branch\0main"]: { stdout: "main\n" },
     ["remote\0get-url\0origin"]: { stdout: "https://github.com/senad-d/branchme.git\n" },
-    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0refs/heads/main:refs/remotes/origin/main"]: { stderr: "From github.com:senad-d/branchme\n" },
+    ...trackingRefRoutes("origin/main"),
+    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0+refs/heads/main:refs/remotes/origin/main"]: { stderr: "From github.com:senad-d/branchme\n" },
   });
 
   const details = await fetchRemoteBranch(pi, ctx, "origin", "main");
@@ -3382,22 +3401,81 @@ test("fetchRemoteBranch fetches an explicit remote branch without reading the cu
     branch: "main",
     remoteRef: "refs/heads/main",
     remoteTrackingRef: "refs/remotes/origin/main",
-    refspec: "refs/heads/main:refs/remotes/origin/main",
+    refspec: "+refs/heads/main:refs/remotes/origin/main",
     output: "From github.com:senad-d/branchme",
+    previousHead: null,
+    head: TRACKING_HEAD,
+    rewritten: false,
   });
-  assert.deepEqual(pi.calls.at(-1).args, [
+  const fetchCalls = pi.calls.filter((call) => call.args[0] === "fetch");
+  assert.deepEqual(fetchCalls.map((call) => call.args), [[
     "fetch",
     "--no-tags",
     "--no-recurse-submodules",
     "origin",
-    "refs/heads/main:refs/remotes/origin/main",
-  ]);
-  assert.equal(pi.calls.at(-1).options.timeout, 120_000);
+    "+refs/heads/main:refs/remotes/origin/main",
+  ]]);
+  assert.equal(fetchCalls[0].options.timeout, 120_000);
   assert.equal(
-    pi.calls.some((call) => call.args[0] === "symbolic-ref" || call.args[0] === "config"),
+    pi.calls.some((call) => (call.args[0] === "symbolic-ref" && call.args.includes("HEAD")) || call.args[0] === "config"),
     false,
     "targeted fetch must not read the current branch or its upstream configuration",
   );
+});
+
+test("a forced tracking fetch reports a rewritten remote branch and stays quiet on a fast-forward", async () => {
+  const previous = "a".repeat(40);
+  const routes = (contained) => ({
+    ["rev-parse\0--show-toplevel"]: { stdout: "/repo\n" },
+    ["check-ref-format\0--branch\0topic"]: { stdout: "topic\n" },
+    ["remote\0get-url\0origin"]: { stdout: "https://github.com/senad-d/branchme.git\n" },
+    ...trackingRefRoutes("origin/topic", { before: previous }),
+    ["fetch\0--no-tags\0--no-recurse-submodules\0origin\0+refs/heads/topic:refs/remotes/origin/topic"]: { stderr: " + aaaaaaa...ddddddd topic -> origin/topic  (forced update)\n" },
+    [`merge-base\0--is-ancestor\0${previous}\0${TRACKING_HEAD}`]: { code: contained ? 0 : 1 },
+  });
+
+  const rewritten = await fetchRemoteBranch(makePi(routes(false)), ctx, "origin", "topic");
+  assert.equal(rewritten.previousHead, previous);
+  assert.equal(rewritten.head, TRACKING_HEAD);
+  assert.equal(rewritten.rewritten, true);
+
+  const fastForward = await fetchRemoteBranch(makePi(routes(true)), ctx, "origin", "topic");
+  assert.equal(fastForward.rewritten, false);
+
+  // An unchanged tip needs no ancestry read at all.
+  const unchangedPi = makePi({ ...routes(true), ...trackingRefRoutes("origin/topic", { before: TRACKING_HEAD }) });
+  const unchanged = await fetchRemoteBranch(unchangedPi, ctx, "origin", "topic");
+  assert.equal(unchanged.rewritten, false);
+  assert.equal(unchangedPi.calls.some((call) => call.args[0] === "merge-base"), false);
+
+  // The old tip can no longer be read: containment is unproven, so it is reported as rewritten.
+  const unreadable = await fetchRemoteBranch(makePi({ ...routes(true), [`merge-base\0--is-ancestor\0${previous}\0${TRACKING_HEAD}`]: { code: 128, stderr: "fatal: Not a valid commit name\n" } }), ctx, "origin", "topic");
+  assert.equal(unreadable.rewritten, true);
+});
+
+test("a tracking fetch refuses a symbolic destination before fetching, for both fetch_branch modes", async () => {
+  const symbolic = { ["symbolic-ref\0--quiet\0refs/remotes/origin/main"]: { stdout: "refs/heads/victim\n" } };
+  const targetedPi = makePi({
+    ["rev-parse\0--show-toplevel"]: { stdout: "/repo\n" },
+    ["check-ref-format\0--branch\0main"]: { stdout: "main\n" },
+    ["remote\0get-url\0origin"]: { stdout: "https://github.com/senad-d/branchme.git\n" },
+    ...trackingRefRoutes("origin/main", { before: "a".repeat(40) }),
+    ...symbolic,
+  });
+  const upstreamPi = makePi({
+    ["rev-parse\0--show-toplevel"]: { stdout: "/repo\n" },
+    ["symbolic-ref\0--quiet\0--short\0HEAD"]: { stdout: "main\n" },
+    ["rev-parse\0--abbrev-ref\0--symbolic-full-name\0@{u}"]: { stdout: "origin/main\n" },
+    ["config\0--get\0branch.main.remote"]: { stdout: "origin\n" },
+    ["config\0--get\0branch.main.merge"]: { stdout: "refs/heads/main\n" },
+    ...trackingRefRoutes("origin/main", { before: "a".repeat(40) }),
+    ...symbolic,
+  });
+
+  const expected = /Remote-tracking ref "origin\/main" is symbolic; a direct ref is required, because a write through it would move another ref\./u;
+  await assert.rejects(() => fetchRemoteBranch(targetedPi, ctx, "origin", "main"), expected);
+  await assert.rejects(() => fetchCurrentBranch(upstreamPi, ctx), expected);
+  for (const pi of [targetedPi, upstreamPi]) assert.equal(pi.calls.some((call) => call.args[0] === "fetch"), false);
 });
 
 test("fetchRemoteBranch rejects unsafe remotes and unconfigured remotes before fetching", async () => {

@@ -1405,7 +1405,7 @@ test("real git fetchCurrentBranch refreshes upstream state and rebaseCurrentBran
           "--no-tags",
           "--no-recurse-submodules",
           "origin",
-          "refs/heads/feature/rebase:refs/remotes/origin/feature/rebase",
+          "+refs/heads/feature/rebase:refs/remotes/origin/feature/rebase",
         ],
       ]);
 
@@ -1462,7 +1462,7 @@ test("real git targeted fetch, remote-baseline worktree creation, and remote-tra
 
       assert.equal(fetched.remote, "origin");
       assert.equal(fetched.branch, "main");
-      assert.equal(fetched.refspec, "refs/heads/main:refs/remotes/origin/main");
+      assert.equal(fetched.refspec, "+refs/heads/main:refs/remotes/origin/main");
       assert.equal((await runGit(repoRoot, ["rev-parse", "origin/main"])).stdout.trim(), remoteMainCommit);
       assert.equal(await refHead(repoRoot, "refs/heads/main"), staleLocalMain);
       assert.equal(await currentBranch(repoRoot), "feat/14-bootstrap-monorepo");

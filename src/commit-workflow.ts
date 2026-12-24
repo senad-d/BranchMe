@@ -11,6 +11,7 @@ import {
   assertNoUnsafeCommitFiles,
   createCommit,
   describeUnsafeCommitFileReason,
+  requireCommittableCheckout,
   scopeChangedFilesToPaths,
   validateCommitMessage,
 } from "./git-commit.ts";
@@ -163,6 +164,8 @@ export async function draftAndCreateCommit(
   options: DraftAndCreateCommitOptions,
 ): Promise<CommitFlowResult> {
   const context = await gatherGitContext(executor, { cwd: options.cwd, signal: options.signal });
+  // Before any model call: an open merge is concluded with conclude_merge, never committed here.
+  await requireCommittableCheckout(executor, { cwd: context.repositoryRoot, signal: options.signal });
   if (!context.hasChanges) {
     return {
       status: "no-changes",

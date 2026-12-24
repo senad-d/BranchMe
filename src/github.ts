@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { redactSecrets } from "./redaction.ts";
 import {
+  DOTENV_TOKEN_ENV_NAME,
   GITHUB_API_BASE_URL,
   GITHUB_API_VERSION,
   GITHUB_RELATED_PR_TIMEOUT_MS,
@@ -20,6 +21,7 @@ import {
   validateBranchNameInput,
   type GitCommandContext,
 } from "./git.ts";
+import { looksHighConfidenceSecretContent } from "./git-commit-context.ts";
 import type {
   GitHubRepository,
   PullRequestDetails,
@@ -116,18 +118,27 @@ function trimPathSlashes(pathname: string): string {
   return pathname.slice(start, end);
 }
 
+/** owner/repo (as in GITHUB_REPOSITORY) or a github.com remote URL. */
 export function parseGitHubRepository(value: string): GitHubRepository | null {
+  const input = value.trim();
+  const shorthand = /^([^\s/:]+)\/([^\s/]+)$/u.exec(input);
+  if (shorthand) {
+    return normalizeRepository(shorthand[1] ?? "", shorthand[2] ?? "");
+  }
+  return parseGitHubRemoteUrl(input);
+}
+
+/**
+ * A Git remote URL on github.com: scp-like, https or ssh. Never the owner/repo
+ * shorthand: as a remote URL that text is a relative path to a local repository.
+ */
+export function parseGitHubRemoteUrl(value: string): GitHubRepository | null {
   const input = value.trim();
   if (!input) return null;
 
   const scpLike = /^git@github\.com:([^\s/]+)\/([^\s/]+)$/iu.exec(input);
   if (scpLike) {
     return normalizeRepository(scpLike[1] ?? "", scpLike[2] ?? "");
-  }
-
-  const shorthand = /^([^\s/:]+)\/([^\s/]+)$/u.exec(input);
-  if (shorthand) {
-    return normalizeRepository(shorthand[1] ?? "", shorthand[2] ?? "");
   }
 
   let parsed: URL;
@@ -305,13 +316,25 @@ async function readDotEnvValues(
   return parseDotEnvValues(contents);
 }
 
-function parsePullRequestAutofillValue(value: string): boolean {
+function parseBooleanSetting(name: string, value: string): boolean {
   const normalized = value.trim().toLowerCase();
   if (["1", "true", "yes", "on"].includes(normalized)) return true;
   if (["0", "false", "no", "off"].includes(normalized)) return false;
-  throw new Error(
-    `${PULL_REQUEST_AUTOFILL_ENV_NAME} must be one of true, false, 1, 0, yes, no, on, or off.`,
-  );
+  throw new Error(`${name} must be one of true, false, 1, 0, yes, no, on, or off.`);
+}
+
+function parsePullRequestAutofillValue(value: string): boolean {
+  return parseBooleanSetting(PULL_REQUEST_AUTOFILL_ENV_NAME, value);
+}
+
+/**
+ * Whether a GitHub token may be taken from the repository .env. Read from the process
+ * environment only, so a host can keep a token from the sessions it gives none, and a
+ * repository file cannot turn the fallback back on. Enabled unless set to a false value.
+ */
+export function resolveDotEnvTokenFallback(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env[DOTENV_TOKEN_ENV_NAME];
+  return value === undefined ? true : parseBooleanSetting(DOTENV_TOKEN_ENV_NAME, value);
 }
 
 export async function resolvePullRequestAutofill(
@@ -333,6 +356,13 @@ export async function resolveGitHubToken(
   const processToken = resolveProcessToken(env);
   if (processToken) return processToken;
 
+  if (!resolveDotEnvTokenFallback(env)) {
+    // The file is not opened at all: no token in it can reach a request or a child process.
+    throw new Error(
+      `GitHub token is required. Set GITHUB_TOKEN or GH_TOKEN in the process environment; the repository .env fallback is turned off by ${DOTENV_TOKEN_ENV_NAME}.`,
+    );
+  }
+
   const dotEnvTokens = await readDotEnvValues(options.cwd, options.signal);
   const githubToken = dotEnvTokens.GITHUB_TOKEN?.trim();
   if (githubToken) return { token: githubToken, source: "GITHUB_TOKEN (.env)" };
@@ -351,7 +381,7 @@ export async function resolveGitHubRepository(
 ): Promise<GitHubRepository> {
   await getGitRoot(pi, ctx, signal);
   const originUrl = await getOriginUrl(pi, ctx, signal);
-  const localRepository = originUrl ? parseGitHubRepository(originUrl) : null;
+  const localRepository = originUrl ? parseGitHubRemoteUrl(originUrl) : null;
   const envValue = env.GITHUB_REPOSITORY?.trim();
   const envRepository = envValue ? parseGitHubRepository(envValue) : null;
 
@@ -421,6 +451,16 @@ export function validatePullRequestBranchRef(value: unknown, field: "headBranch"
   validatePullRequestRefCharacters(ref, field);
   validatePullRequestRefPathShape(ref, field);
   validatePullRequestRefSegments(ref, field);
+}
+
+/**
+ * Text bound for GitHub is published: it must not carry the active token or a recognizable
+ * secret. Only the exact token and high-confidence patterns block, so prose about tokens passes.
+ */
+export function requirePublishableText(value: string, field: string, token: string): void {
+  if ((token.length > 0 && value.includes(token)) || looksHighConfidenceSecretContent(value)) {
+    throw new Error(`${field} appears to contain a credential; remove it before publishing to GitHub. Nothing was sent.`);
+  }
 }
 
 function validatePullRequestInput(input: unknown): asserts input is PullRequestInput {
@@ -1107,6 +1147,8 @@ export async function createGitHubPullRequest(
 ): Promise<PullRequestDetails> {
   validateGitHubRepository(repository);
   validatePullRequestInput(input);
+  requirePublishableText(input.title, "title", token);
+  requirePublishableText(input.body, "body", token);
 
   const fetchImpl = requireFetchImplementation(options.fetchImpl ?? globalThis.fetch);
   const url = `${GITHUB_API_BASE_URL}/repos/${encodePathSegment(repository.owner)}/${encodePathSegment(repository.repo)}/pulls`;

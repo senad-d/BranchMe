@@ -7,7 +7,9 @@ import {
   createGitHubPullRequest,
   ensureGitHubBranchExists,
   lookupRelatedPullRequest,
+  parseGitHubRemoteUrl,
   parseGitHubRepository,
+  resolveDotEnvTokenFallback,
   redactSecrets,
   resolveGitHubRepository,
   resolveGitHubToken,
@@ -60,6 +62,29 @@ test("parseGitHubRepository supports HTTPS, SSH, and owner/repo formats", () => 
   assert.equal(parseGitHubRepository("https://github.com/senad-d/branchme/extra"), null);
   assert.equal(parseGitHubRepository("https://github.com/senad-d//branchme"), null);
   assert.equal(parseGitHubRepository("https://example.com/senad-d/branchme.git"), null);
+});
+
+test("parseGitHubRemoteUrl accepts github.com remote URLs but never the owner/repo shorthand", () => {
+  for (const url of ["https://github.com/senad-d/branchme.git", "git@github.com:senad-d/branchme.git", "ssh://git@github.com/senad-d/branchme.git"]) {
+    assert.deepEqual(parseGitHubRemoteUrl(url), { owner: "senad-d", repo: "branchme" }, url);
+  }
+  // As a remote URL these are relative paths to a local repository, not GitHub repositories.
+  for (const url of ["senad-d/branchme", "backups/repo.git", "../other/repo", "", "https://example.com/senad-d/branchme.git"]) {
+    assert.equal(parseGitHubRemoteUrl(url), null, url);
+  }
+});
+
+test("resolveGitHubRepository does not read a relative-path origin as a GitHub repository", async () => {
+  const pi = makePi({
+    ["rev-parse\0--show-toplevel"]: { stdout: "/repo\n" },
+    ["remote\0get-url\0origin"]: { stdout: "backups/repo.git\n" },
+  });
+
+  await assert.rejects(() => resolveGitHubRepository(pi, ctx, undefined, {}), /Unable to resolve a GitHub repository/u);
+  assert.deepEqual(
+    await resolveGitHubRepository(pi, ctx, undefined, { GITHUB_REPOSITORY: "senad-d/branchme" }),
+    { owner: "senad-d", repo: "branchme" },
+  );
 });
 
 test("resolveGitHubRepository uses current repository and fails closed on mismatch", async () => {
@@ -152,6 +177,55 @@ test("resolveGitHubToken rejects unsafe, oversized, and aborted .env fallback re
     const controller = new AbortController();
     controller.abort();
     await assert.rejects(() => resolveGitHubToken({}, { cwd, signal: controller.signal }), /aborted/i);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+const DOTENV_FALLBACK_OFF = "GitHub token is required. Set GITHUB_TOKEN or GH_TOKEN in the process environment; the repository .env fallback is turned off by BRANCHME_DOTENV_TOKEN.";
+
+test("BRANCHME_DOTENV_TOKEN turns off the repository .env token fallback without opening the file", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "branchme-env-switch-"));
+  try {
+    await writeFile(join(cwd, ".env"), "GITHUB_TOKEN=github_pat_from_file\nBRANCHME_PR_AUTOFILL=true\n", "utf8");
+    for (const off of ["false", "0", "no", "off", " FALSE "]) {
+      await assert.rejects(() => resolveGitHubToken({ BRANCHME_DOTENV_TOKEN: off }, { cwd }), (error) => {
+        assert.equal(error.message, DOTENV_FALLBACK_OFF, off);
+        return true;
+      });
+    }
+    for (const on of ["true", "1", "yes", "on"]) {
+      assert.equal((await resolveGitHubToken({ BRANCHME_DOTENV_TOKEN: on }, { cwd })).source, "GITHUB_TOKEN (.env)", on);
+    }
+    // A process token is still used: the switch concerns the file only.
+    assert.deepEqual(await resolveGitHubToken({ BRANCHME_DOTENV_TOKEN: "false", GH_TOKEN: "process-token" }, { cwd }), {
+      token: "process-token",
+      source: "GH_TOKEN",
+    });
+    await assert.rejects(
+      () => resolveGitHubToken({ BRANCHME_DOTENV_TOKEN: "sometimes" }, { cwd }),
+      /BRANCHME_DOTENV_TOKEN must be one of true, false, 1, 0, yes, no, on, or off\./u,
+    );
+    // The non-secret setting in the same file is still read.
+    assert.equal(await resolvePullRequestAutofill({ BRANCHME_DOTENV_TOKEN: "false" }, { cwd }), true);
+
+    // With the fallback off the file is not inspected: an unusable .env no longer changes the answer.
+    await rm(join(cwd, ".env"), { force: true });
+    await mkdir(join(cwd, ".env"));
+    await assert.rejects(() => resolveGitHubToken({}, { cwd }), /regular file/iu);
+    await assert.rejects(() => resolveGitHubToken({ BRANCHME_DOTENV_TOKEN: "false" }, { cwd }), (error) => error.message === DOTENV_FALLBACK_OFF);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("the .env fallback switch is read from the process environment only, never from the repository .env", async () => {
+  assert.equal(resolveDotEnvTokenFallback({}), true);
+  assert.equal(resolveDotEnvTokenFallback({ BRANCHME_DOTENV_TOKEN: "off" }), false);
+  const cwd = await mkdtemp(join(tmpdir(), "branchme-env-switch-file-"));
+  try {
+    await writeFile(join(cwd, ".env"), "BRANCHME_DOTENV_TOKEN=false\nGH_TOKEN=ghp_filetoken123\n", "utf8");
+    assert.deepEqual(await resolveGitHubToken({}, { cwd }), { token: "ghp_filetoken123", source: "GH_TOKEN (.env)" });
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
@@ -402,6 +476,36 @@ test("lookupRelatedPullRequest uses the verified git-root .env token fallback", 
   }
 });
 
+test("lookupRelatedPullRequest makes no request when the .env fallback is off and the process has no token", async () => {
+  const repoRoot = await mkdtemp(join(tmpdir(), "branchme-related-pr-switch-"));
+  try {
+    await writeFile(join(repoRoot, ".env"), "GH_TOKEN=ghp_rootsecret123\n", "utf8");
+    const pi = {
+      async exec(_command, args) {
+        if (args[0] === "rev-parse") return result({ stdout: `${repoRoot}\n` });
+        if (args[0] === "symbolic-ref") return result({ stdout: "feature/current\n" });
+        if (args[0] === "remote") return result({ stdout: "https://github.com/senad-d/branchme.git\n" });
+        throw new Error(`Unexpected git command: ${args.join(" ")}`);
+      },
+    };
+    const requests = [];
+    const fetchImpl = async (url, init) => {
+      requests.push(init.headers.Authorization);
+      return new Response("[]", { status: 200 });
+    };
+
+    const off = await lookupRelatedPullRequest(pi, { cwd: repoRoot }, { env: { BRANCHME_DOTENV_TOKEN: "false" }, fetchImpl });
+    assert.deepEqual(off, { status: "unavailable", reason: "GitHub authentication is unavailable." });
+    assert.deepEqual(requests, []);
+
+    // Control: the same lookup uses the file token while the fallback is on.
+    assert.deepEqual(await lookupRelatedPullRequest(pi, { cwd: repoRoot }, { env: {}, fetchImpl }), { status: "none" });
+    assert.deepEqual(requests, ["Bearer ghp_rootsecret123"]);
+  } finally {
+    await rm(repoRoot, { recursive: true, force: true });
+  }
+});
+
 test("lookupRelatedPullRequest converts timeout and caller abort into safe unavailable results", async () => {
   const timedOut = await lookupRelatedPullRequest(makePi(relatedPullRequestRoutes()), ctx, {
     env: { GITHUB_TOKEN: "ghp_secret123" },
@@ -617,6 +721,32 @@ test("createGitHubPullRequest validates repository owner and repo before fetch",
       (error) => error instanceof Error && messagePattern.test(error.message) && !/secret123/u.test(error.message),
     );
     assert.equal(called, false, `${repository.owner}/${repository.repo} should fail before fetch`);
+  }
+});
+
+test("createGitHubPullRequest refuses a title or body that carries a credential before any request", async () => {
+  const requests = [];
+  const fetchImpl = async (url) => {
+    requests.push(url);
+    throw new Error("no request expected");
+  };
+  const activeToken = "ghp_secret123";
+  const pull = { headBranch: "feature/current", baseBranch: "main", title: "Add BranchMe", body: "Body", draft: false };
+  const leaks = [
+    [{ ...pull, body: `Debug: ${activeToken}` }, /body appears to contain a credential/u],
+    [{ ...pull, title: `Use ${activeToken}` }, /title appears to contain a credential/u],
+    [{ ...pull, body: `AWS key AKIA${"ABCDEFGH12345678"}` }, /body appears to contain a credential/u],
+    [{ ...pull, body: `github_pat_${"a1B2".repeat(10)}` }, /body appears to contain a credential/u],
+  ];
+  for (const [input, pattern] of leaks) {
+    await assert.rejects(() => createGitHubPullRequest({ owner: "senad-d", repo: "branchme" }, input, activeToken, { fetchImpl }), pattern);
+  }
+  assert.deepEqual(requests, []);
+
+  // Prose about tokens and placeholder values are not credentials.
+  const accepted = async () => new Response(JSON.stringify({ number: 1, html_url: "https://github.com/senad-d/branchme/pull/1", state: "open" }), { status: 201 });
+  for (const body of ["Rotate the token: see docs", "Set `GITHUB_TOKEN=<your token>` first", "Authorization: Bearer example-not-real-token-value-000000"]) {
+    await createGitHubPullRequest({ owner: "senad-d", repo: "branchme" }, { ...pull, body }, activeToken, { fetchImpl: accepted });
   }
 });
 
