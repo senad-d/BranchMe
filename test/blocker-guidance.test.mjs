@@ -11,16 +11,17 @@ test("known blockers name the cause and the resolving call", () => {
   assert.equal(blockerGuidance("title is required."), null);
 });
 
-test("a rejected fetch names fetch_remote while a rejected push keeps its own guidance", () => {
-  const rejectedFetch = "git fetch --no-tags --no-recurse-submodules origin refs/heads/topic:refs/remotes/origin/topic failed: From /tmp/origin\n ! [rejected]        topic      -> origin/topic  (non-fast-forward)";
-  assert.equal(blockerGuidance(rejectedFetch), [
-    "Blocked: the remote branch was rewritten (force-pushed), so its cached remote-tracking ref cannot fast-forward.",
-    "Resolve: fetch_remote refreshes that remote's branch cache, rewritten branches included; then retry the same call once. Report a rewritten base branch before merging it.",
+test("a fetch rejected into a local branch names the diverged target while a rejected push keeps its own guidance", () => {
+  // Remote-tracking refs are force-updated, so only land_branch's local target sync can be refused.
+  // It routes with -C and its receipt flattens Git's output to one line.
+  const rejectedSync = "git -C /repo fetch --no-prune --no-prune-tags --refmap= --no-tags --no-recurse-submodules origin refs/heads/main:refs/heads/main failed: From /tmp/origin  ! [rejected]        main       -> main  (non-fast-forward)";
+  assert.equal(blockerGuidance(rejectedSync), [
+    "Blocked: the local target branch has commits its remote branch does not, so it cannot be fast-forwarded.",
+    "Resolve: the receipt's targetSync.aheadBehind counts them. Those commits need their own delivery (a branch and pull request) or the user's decision; a local branch is never force-updated. Do not retry unchanged.",
   ].join("\n"));
-  // land_branch routes with -C and flattens Git's output to one line.
   assert.match(
-    blockerGuidance("git -C /repo fetch --no-prune --no-prune-tags --refmap= --no-tags --no-recurse-submodules origin refs/heads/main:refs/remotes/origin/main failed: From /tmp/origin  ! [rejected] main -> origin/main (non-fast-forward)"),
-    /Resolve: fetch_remote refreshes/u,
+    blockerGuidance("git fetch --no-tags --no-recurse-submodules origin refs/heads/main:refs/heads/main failed: From /tmp/origin\n ! [rejected]        main       -> main  (non-fast-forward)"),
+    /^Blocked: the local target branch has commits its remote branch does not/u,
   );
   for (const rejectedPush of [
     "git push origin HEAD:refs/heads/topic failed: To /tmp/origin\n ! [rejected]        HEAD -> topic (non-fast-forward)",

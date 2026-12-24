@@ -592,6 +592,12 @@ async function requireGitHubHeadMatchesLocalBranch(
   );
 }
 
+// A forced remote-tracking update is silent in Git; the caller must learn that history was replaced.
+function rewrittenNote(details: { rewritten: boolean; previousHead: string | null; head: string }): string {
+  if (!details.rewritten || details.previousHead === null) return "";
+  return ` The remote branch was rewritten: its previous tip ${shortCommit(details.previousHead)} is not contained in ${shortCommit(details.head)}. Local branches were not moved.`;
+}
+
 function registerGuidedTool(host: Pick<ExtensionAPI, "registerTool" | "exec">, tool: Parameters<ExtensionAPI["registerTool"]>[0]): void {
   host.registerTool(withBlockerGuidance(withWorktreeRouting(host, tool)));
 }
@@ -768,14 +774,14 @@ export function registerBranchMeTools(host: Pick<ExtensionAPI, "registerTool" | 
         }
         const details = await fetchCurrentBranch(pi, ctx, signal);
         return {
-          content: [{ type: "text", text: `Fetched configured upstream remote ${details.remote} for current branch ${details.currentBranch}.` }],
+          content: [{ type: "text", text: `Fetched configured upstream remote ${details.remote} for current branch ${details.currentBranch}.${rewrittenNote(details)}` }],
           details,
         };
       }
 
       const details = await fetchRemoteBranch(pi, ctx, params.remote ?? "origin", params.branch, signal);
       return {
-        content: [{ type: "text", text: `Fetched ${details.remote}/${details.branch} into remote-tracking ref ${details.remoteTrackingRef} without changing local branches.` }],
+        content: [{ type: "text", text: `Fetched ${details.remote}/${details.branch} into remote-tracking ref ${details.remoteTrackingRef} without changing local branches.${rewrittenNote(details)}` }],
         details,
       };
     },

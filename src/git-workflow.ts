@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { GIT_MUTATION_TIMEOUT_MS } from "./constants.ts";
 import { integrateBranchWithinQueue } from "./git-integration.ts";
-import type { IntegrateBranchDetails } from "./types.ts";
+import type { FetchRemoteBranchDetails, IntegrateBranchDetails } from "./types.ts";
 import {
   fetchRemoteBranchWithinQueue, getCanonicalGitWorktreeRoot, getCurrentBranch,
   getGitOperationState, getLocalBranchCommit, getRemoteTrackingRefCommit, getUpstreamBranch,
@@ -32,12 +32,11 @@ async function executeNarrowFetch(pi: GitAPI, command: string, args: string[], o
   return pi.exec(command, safeArgs, options);
 }
 
-export async function fetchWorkflowBase(pi: GitAPI, ctx: GitCommandContext, remote: string, branch: string, signal?: AbortSignal): Promise<void> {
-  // Fetch dereferences a symbolic destination, potentially updating a local branch.
-  // Reject it before fetching, not only when inspecting the fetched commit.
-  await inspectDirectRemoteTrackingRef(pi, ctx, `${remote}/${branch}`, signal);
+// The shared fetch refuses a symbolic destination before fetching and forces only the
+// remote-tracking ref, so a rewritten remote branch replaces the cache and is reported.
+export async function fetchWorkflowBase(pi: GitAPI, ctx: GitCommandContext, remote: string, branch: string, signal?: AbortSignal): Promise<FetchRemoteBranchDetails> {
   const scopedPi: GitAPI = { exec: executeNarrowFetch.bind(undefined, pi) };
-  await fetchRemoteBranchWithinQueue(scopedPi, ctx, remote, branch, signal);
+  return fetchRemoteBranchWithinQueue(scopedPi, ctx, remote, branch, signal);
 }
 
 export async function requireCleanIdleCheckout(pi: GitAPI, ctx: GitCommandContext, operation: string, signal?: AbortSignal): Promise<void> {
@@ -96,6 +95,8 @@ export interface UpdateFromBaseDetails {
   request: UpdateFromBaseInput;
   status: IntegrateBranchDetails["status"];
   integration: IntegrateBranchDetails;
+  /** The fetched base: rewritten is true when the remote replaced history this clone had cached. */
+  base: Pick<FetchRemoteBranchDetails, "remoteTrackingRef" | "previousHead" | "head" | "rewritten">;
 }
 
 async function readUpstreamConfigurationValue(
@@ -129,14 +130,15 @@ async function updateFromBaseWithinQueue(pi: GitAPI, ctx: GitCommandContext, inp
   if (current.currentBranch === input.baseBranch) throw new Error("Use pull_branch for the base branch itself.");
   requireLosslessWorktreeIdentity(current.currentBranch, "branch");
   const upstreamBefore = await captureUpstreamConfiguration(pi, ctx, current.currentBranch, signal);
-  await fetchWorkflowBase(pi, ctx, remote, input.baseBranch, signal);
+  const fetched = await fetchWorkflowBase(pi, ctx, remote, input.baseBranch, signal);
   const integration = await integrateBranchWithinQueue(pi, ctx, {
     sourceBranch: `${remote}/${input.baseBranch}`, targetBranch: current.currentBranch,
   }, ctx.cwd, signal, true, input.keepConflicts === true);
   if (await captureUpstreamConfiguration(pi, ctx, current.currentBranch) !== upstreamBefore) {
     throw new Error("Upstream configuration changed during update; inspect the repository before retrying.");
   }
-  return { action: "update_from_base", request: input, status: integration.status, integration };
+  const base = { remoteTrackingRef: fetched.remoteTrackingRef, previousHead: fetched.previousHead, head: fetched.head, rewritten: fetched.rewritten };
+  return { action: "update_from_base", request: input, status: integration.status, integration, base };
 }
 
 export async function updateFromBase(pi: GitAPI, ctx: GitCommandContext, input: UpdateFromBaseInput, signal?: AbortSignal): Promise<UpdateFromBaseDetails> {

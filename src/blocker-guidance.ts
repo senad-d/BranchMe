@@ -28,10 +28,11 @@ const BLOCKER_RULES: readonly BlockerRule[] = [
     resolve: "retry the same call once; if it fails again, report the interrupted command and stop. Check local Git performance/state for local commands, and connectivity/credentials for network commands; a timeout alone does not prove the remote is unreachable.",
   },
   {
-    // A rejected fetch, not a rejected push: the cached remote-tracking ref cannot fast-forward.
-    pattern: /git (?:-C .+? )?(?:-c \S+ )*fetch [^\n]*failed[\s\S]*(?:\[rejected\]|non-fast-forward)/u,
-    why: "the remote branch was rewritten (force-pushed), so its cached remote-tracking ref cannot fast-forward.",
-    resolve: "fetch_remote refreshes that remote's branch cache, rewritten branches included; then retry the same call once. Report a rewritten base branch before merging it.",
+    // A rejected fetch, not a rejected push. Remote-tracking refs are force-updated, so only a
+    // fetch into a local branch (the target sync of land_branch) can be refused as non-fast-forward.
+    pattern: /git (?:-C .+? )?(?:-c \S+ )*fetch [^\n]*:refs\/heads\/[^\n]*failed[\s\S]*(?:\[rejected\]|non-fast-forward)/u,
+    why: "the local target branch has commits its remote branch does not, so it cannot be fast-forwarded.",
+    resolve: "the receipt's targetSync.aheadBehind counts them. Those commits need their own delivery (a branch and pull request) or the user's decision; a local branch is never force-updated. Do not retry unchanged.",
   },
   {
     pattern: /\[rejected\]|non-fast-forward|\(fetch first\)|Updates were rejected/iu,

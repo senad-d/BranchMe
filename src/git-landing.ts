@@ -491,7 +491,7 @@ async function landBranchWithinQueue(
     receipt.targetSync.before = await captureLocalHead(pi, ctx, input.targetBranch, signal);
     if (receipt.targetSync.before === null) throw new Error("Local target branch does not exist.");
     const tracking = `${receipt.remote}/${receipt.targetBranch}`;
-    await inspectDirectRemoteTrackingRef(pi, ctx, tracking, signal);
+    // Refuses a symbolic destination before fetching; only the remote-tracking ref is forced.
     await fetchRemoteBranchWithinQueue(pi, ctx, receipt.remote, receipt.targetBranch, signal);
     const ref = await inspectDirectRemoteTrackingRef(pi, ctx, tracking, signal);
     receipt.remoteTargetHead = await getRemoteTrackingRefCommit(pi, ctx, tracking, signal);

@@ -389,6 +389,12 @@ export interface FetchBranchDetails {
   remoteTrackingRef: string;
   refspec: string;
   output: string;
+  /** Commit of the remote-tracking ref before the fetch; null when it did not exist. */
+  previousHead: string | null;
+  /** Commit of the remote-tracking ref after the fetch. */
+  head: string;
+  /** True when previousHead is not contained in head: the remote branch was rewritten (force-pushed). */
+  rewritten: boolean;
 }
 
 export interface FetchRemoteBranchDetails {
@@ -399,6 +405,12 @@ export interface FetchRemoteBranchDetails {
   remoteTrackingRef: string;
   refspec: string;
   output: string;
+  /** Commit of the remote-tracking ref before the fetch; null when it did not exist. */
+  previousHead: string | null;
+  /** Commit of the remote-tracking ref after the fetch. */
+  head: string;
+  /** True when previousHead is not contained in head: the remote branch was rewritten (force-pushed). */
+  rewritten: boolean;
 }
 
 export interface PullBranchDetails {

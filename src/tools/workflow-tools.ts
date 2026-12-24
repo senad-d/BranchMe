@@ -26,7 +26,22 @@ function branchLabel(branch: string): string {
   return safeWorktreeValue(branch, GIT_CONTEXT_VALUE_LIMIT_CHARS);
 }
 
+// The merge already holds the base's replaced commits through this branch's history: say so.
+function rewrittenBaseNote(details: UpdateFromBaseDetails): string {
+  const { base } = details;
+  if (!base.rewritten || base.previousHead === null) return "";
+  return `The remote base was rewritten since this clone last fetched it: its previous tip ${shortCommit(base.previousHead)} is not contained in ${shortCommit(base.head)}. Commits only the previous tip held stay in this branch; report this before publishing.`;
+}
+
 export function formatUpdateFromBase(details: UpdateFromBaseDetails): string {
+  const outcome = formatUpdateFromBaseOutcome(details);
+  const note = rewrittenBaseNote(details);
+  if (!note) return outcome;
+  // A conflict outcome ends with its path list: the note gets its own line after it.
+  return outcome.includes("\n") ? `${outcome}\n${note}` : `${outcome} ${note}`;
+}
+
+function formatUpdateFromBaseOutcome(details: UpdateFromBaseDetails): string {
   const { integration } = details;
   const source = branchLabel(integration.request.sourceBranch);
   const target = branchLabel(integration.request.targetBranch);
