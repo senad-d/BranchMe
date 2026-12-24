@@ -72,3 +72,4 @@ Task golden standard example:
 - [Smoke test notes](docs/SMOKE_TEST.md) — see how runtime and installed-package behavior are exercised.
 - [Terminal UI capture](docs/TUI_CAPTURE.md) — compare user-facing output or refresh the generated baseline.
 - [Changelog](CHANGELOG.md) — check what shipped in each release.
+- [pi-mission follow-up plan](docs/PI_MISSION_FOLLOW_UP.md) — see the pi-mission changes proposed after the 0.4.3 review; none is implemented.
