@@ -9,10 +9,6 @@ Changes proposed for pi-mission after the BranchMe 0.4.3 review. Nothing here is
 - `src/bridge/flight.ts` stops a script when a tool's structured `result` is `partial_success` or `error`.
 - Mission concludes delivery merges itself in `src/git/delivery.ts`. The `git` agent and the implementers also hold BranchMe's `conclude_merge`.
 
-## Decisions for the owner
-
-- **D1** Should BranchMe get a process-environment switch that turns off its repository `.env` token fallback, so Mission can enforce its token boundary (task 6)?
-
 ## Tasks
 
 ### 1. Adopt the BranchMe release and its changed contracts
@@ -23,7 +19,7 @@ Changes proposed for pi-mission after the BranchMe 0.4.3 review. Nothing here is
 The release changes tool behavior that agent prompts and the mirror describe.
 
 #### How
-Raise the version in the three pin locations. In the mirror, add `keepUnmarked` to `conclude_merge`, `remoteHeadSource` and the nullable `remoteHead` to `push_branch`, the author association to `pull_request_feedback`, the forced refspec with `previousHead`, `head` and `rewritten` to `fetch_branch`, and `details.base` to `update_from_base`.
+Raise the version in the three pin locations. In the mirror, add `keepUnmarked` to `conclude_merge`, `remoteHeadSource` and the nullable `remoteHead` to `push_branch`, the author association to `pull_request_feedback`, the forced refspec with `previousHead`, `head` and `rewritten` to `fetch_branch`, `details.base` to `update_from_base`, and the `BRANCHME_DOTENV_TOKEN` setting.
 
 #### Where
 `src/extensions/install.ts`, `infra/docker/Dockerfile`, `infra/aws/variables.tf`, `development_docs/pi-documentation/pi-custom-extensions/branchme.md`, `tests/extensions/install.test.ts`.
@@ -105,19 +101,20 @@ Add `-z` and split on NUL in `unmergedPaths`. In `undecidedPaths`, also treat a 
 
 ### 6. Close the token boundary gap through `.env`
 
-- [ ] Decide D1, then either document the gap or set the switch for agents without GitHub tools.
+- [ ] Set `BRANCHME_DOTENV_TOKEN=false` for agents that get no GitHub token.
 
 #### Why
-Mission's SECURITY.md says the GitHub token reaches only agents whose tools use GitHub. BranchMe also reads `GITHUB_TOKEN`/`GH_TOKEN` from the checkout's `.env`, which `carry_files` copies into derived working directories by default (`src/config/load.ts`). Every agent that loads BranchMe then makes an authenticated related-pull-request request at start, and `branch_status` makes one on demand, token or not from Mission. The agent never sees the token and these requests only read, but the stated boundary does not hold.
+Mission's SECURITY.md says the GitHub token reaches only agents whose tools use GitHub. BranchMe also reads `GITHUB_TOKEN`/`GH_TOKEN` from the checkout's `.env`, which `carry_files` copies into derived working directories by default (`src/config/load.ts`). Every agent that loads BranchMe then makes an authenticated related-pull-request request at start, and `branch_status` makes one on demand, whether Mission gave it a token or not. The agent never sees the token and these requests only read, but the stated boundary does not hold. BranchMe 0.4.3 adds the switch that closes it.
 
 #### How
-Option A: state the exception in Mission's SECURITY.md. Option B: after D1, BranchMe adds the switch and `buildLaunchSpec` sets it when `needsGitHub(run.tools)` is false.
+In `buildLaunchSpec`, add `BRANCHME_DOTENV_TOKEN: "false"` to `setEnv` when `needsGitHub(run.tools)` is false. BranchMe then opens no `.env` for a token in that agent: no request at start, and `branch_status` reports the related pull request as unavailable. Agents with GitHub tools keep the fallback, because a project without a logged-in account or a service token may rely on its `.env`; setting the switch for them too is a separate choice. Name the switch in the SECURITY.md sentence on the token boundary.
 
 #### Where
-`SECURITY.md`, `src/runtime/launch-spec.ts`, BranchMe `src/github.ts` for option B.
+`src/runtime/launch-spec.ts`, `tests/runtime/launch-spec.test.ts`, `SECURITY.md`.
 
 #### Acceptance criteria
-- The documented boundary matches what an agent without GitHub tools can cause.
+- The launch environment of an agent without GitHub tools contains `BRANCHME_DOTENV_TOKEN=false`; one with GitHub tools does not.
+- With a token only in the project's `.env`, a reader agent's run makes no GitHub request.
 
 ### 7. Use the author association in feedback handling
 

@@ -334,6 +334,24 @@ One helper in `src/git.ts` runs every targeted tracking fetch with `+<remoteRef>
 - No local branch moves: `pull_branch` still refuses the diverged branch and the `land_branch` target sync still only fast-forwards.
 - A symbolic remote-tracking destination is refused before any fetch.
 
+### 19. Switch for the repository .env token fallback
+
+- [x] Let the process environment turn off the `.env` token fallback.
+
+#### Why
+Finding N5, decided by the owner on 2026-12-24: add the switch. BranchMe reads `GITHUB_TOKEN`/`GH_TOKEN` from the repository `.env` for every session that loads it. pi-mission gives a token only to agents whose tools use GitHub and copies `.env` into task worktrees, so reader agents still made authenticated related-pull-request requests.
+
+#### How
+`BRANCHME_DOTENV_TOKEN` with the boolean values `BRANCHME_PR_AUTOFILL` accepts, on by default, read from the process environment only. When it is off and the process has no token, `resolveGitHubToken` refuses without opening the file. Every token consumer goes through that function: GitHub tools, the automatic context, and the Git transport. A refusal gets its own `Blocked:`/`Resolve:` lines. `BRANCHME_PR_AUTOFILL` in `.env` is still read.
+
+#### Where
+`src/constants.ts`, `src/github.ts`, `src/blocker-guidance.ts`, `test/github.test.mjs`, `test/git-transport.test.mjs`, `test/dotenv-token-switch.test.mjs`, `test/blocker-guidance.test.mjs`, README, SECURITY, STRUCTURE, `.env.example`, changelog.
+
+#### Acceptance criteria
+- With the switch off and a token only in `.env`: the automatic context and `branch_status` make no GitHub request, a GitHub tool refuses with guidance, and Git's child environment holds no token.
+- A process token still works with the switch off.
+- The switch in `.env` itself has no effect, and an invalid value hands no file token to Git.
+
 ## Critical review of the plan
 
 - **Task 3 adds a path list to `conclude_merge`**, which the documents ruled out. Kept, because a refusal with no way to accept the current file is a dead end for a shell-free agent. `keepUnmarked` cannot stage other paths: it only acknowledges paths that are unmerged and undecided at that moment.
@@ -346,10 +364,12 @@ One helper in `src/git.ts` runs every targeted tracking fetch with `+<remoteRef>
 - **Task 12 false positives.** The broad redaction patterns match prose like `token: value`. Only the exact active token and the high-confidence patterns block.
 - **Task 14 depends on a GraphQL field.** `authorAssociation` is on the `Comment` interface, which all three node types implement, and pi-mission queries it on two of them today. Not verified against the live API in this review.
 - **Task 4 makes `remoteHead` nullable.** No consumer in BranchMe or pi-mission reads it as non-null.
+- **Task 19 covers the token only.** A switch for every `.env` read was considered. It would also stop `BRANCHME_PR_AUTOFILL` from the file, which nobody asked for; a host that wants no `.env` read at all sets that variable in the process environment too. The `/branchme` panel and help text are unchanged: the panel reports the token as not set, and changing either would regenerate the terminal capture for no new information.
 
 ## Not implemented
+
+N1 (symbolic destination in `fetch_branch`) and N5 (`.env` token fallback) were implemented later as tasks 18 and 19. D1 (forced refspec) is task 18.
 
 - **N2** Network Git uses four fixed install locations. A Git installed elsewhere (Nix, MacPorts, a user-scope Windows install) makes every network tool fail. An explicit process-environment override would fix it.
 - **N3** `retire_branch` checks worktree occupancy by checked-out branch. A branch that another worktree is rebasing or bisecting shows as detached and can be retired.
 - **N4** `land_branch` could fetch `refs/pull/<n>/head` to prove containment when the PR head is missing locally.
-- **N5** BranchMe reads `GITHUB_TOKEN` from the repository `.env` for every agent that loads it, including agents pi-mission gives no token. Covered in the pi-mission plan.

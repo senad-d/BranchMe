@@ -16,6 +16,7 @@
 - `pull_request` and `reply_pull_request_feedback` refuse text that contains the active token or a high-confidence secret before any request, as `edit_pull_request` already did.
 - `pull_request_feedback` shows GitHub's author association after each author (`@alice [MEMBER]`) and labels bodies, annotations and log tails as untrusted text.
 - `src/constants.ts` exports `BRANCHME_READ_ONLY_TOOL_NAMES` and `BRANCHME_NETWORK_TOOL_NAMES` for hosts that decide token access or read-only launches per agent.
+- `BRANCHME_DOTENV_TOKEN=false` in the process environment turns off the repository `.env` token fallback. BranchMe then takes a GitHub token from the process environment only: the automatic related-PR lookup makes no request, GitHub tools refuse with guidance, and network Git gets no token helper. A host that gives a token only to some sessions can set it for the rest. The switch is never read from `.env`, and the fallback stays on by default.
 - `SECURITY.md` no longer says `integrate_branch` refuses untracked files; it has not since 0.3.18.
 
 ## 0.4.2 - Unreleased

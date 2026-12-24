@@ -212,7 +212,7 @@ Run `pull_request` only after `push_branch` has completed; `pull_request` prefli
 
 ## Configuration
 
-BranchMe has no separate project config file. It reads process environment variables and supported keys from a local `.env` file in the verified git root. Token lookup checks `process.env.GITHUB_TOKEN`, then `process.env.GH_TOKEN`; if neither is set, BranchMe checks the matching `.env` keys. Pull request field autofill checks `BRANCHME_PR_AUTOFILL` in the process environment first, then `.env`, and defaults to disabled.
+BranchMe has no separate project config file. It reads process environment variables and supported keys from a local `.env` file in the verified git root. Token lookup checks `process.env.GITHUB_TOKEN`, then `process.env.GH_TOKEN`; if neither is set, BranchMe checks the matching `.env` keys. Set `BRANCHME_DOTENV_TOKEN=false` in the process environment to turn that `.env` fallback off. Pull request field autofill checks `BRANCHME_PR_AUTOFILL` in the process environment first, then `.env`, and defaults to disabled.
 
 | Variable | Meaning |
 | --- | --- |
@@ -220,8 +220,9 @@ BranchMe has no separate project config file. It reads process environment varia
 | `GH_TOKEN` | Fallback token for the same GitHub API operations; process environment first, then local `.env` fallback. |
 | `BRANCHME_PR_AUTOFILL=true` | Allow `pull_request` to fill omitted PR fields. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, or `on`/`off`; disabled by default. |
 | `GITHUB_REPOSITORY=owner/repo` | Optional CI fallback and boundary check for the current GitHub repository; process environment only. |
+| `BRANCHME_DOTENV_TOKEN=false` | Stop taking `GITHUB_TOKEN`/`GH_TOKEN` from the repository `.env`; process environment only. A token must then be in the process environment. Accepts the same values as `BRANCHME_PR_AUTOFILL`; the fallback is on by default. |
 
-BranchMe reads only `GITHUB_TOKEN`, `GH_TOKEN`, and `BRANCHME_PR_AUTOFILL` from a small regular `.env` file; it rejects directories, symlinks, special files, and oversized files. BranchMe does not import other `.env` keys, read shell profiles, GitHub CLI credentials, or local credential stores. Token values are redacted from automatic context, errors, tool content, and tool details.
+BranchMe reads only `GITHUB_TOKEN`, `GH_TOKEN`, and `BRANCHME_PR_AUTOFILL` from a small regular `.env` file; it rejects directories, symlinks, special files, and oversized files. BranchMe does not import other `.env` keys, read shell profiles, GitHub CLI credentials, or local credential stores. With `BRANCHME_DOTENV_TOKEN=false` no `.env` is opened for a token: the automatic related-PR lookup makes no request, GitHub tools say that the process environment needs a token, and network Git gets no token helper. The switch is never read from `.env`, so a repository cannot turn the fallback back on. A host that gives a token only to some sessions can set it for the others. `BRANCHME_PR_AUTOFILL` in `.env` is still read. Token values are redacted from automatic context, errors, tool content, and tool details.
 
 With autofill enabled, omitted fields are resolved as follows:
 
@@ -655,7 +656,7 @@ Ensure the token and Git credentials have permission for the branch and pull req
 | `land_branch` says the merged PR head is not available in this clone | Another checkout pushed commits this clone never fetched. Run `fetch_branch` with the source branch if the remote still has it, then retry. |
 | Push fails | Confirm the current branch is correct and your normal Git remote credentials can push. |
 | Related PR is unavailable | Set `GITHUB_TOKEN` or `GH_TOKEN` before starting pi if related-PR context is wanted. Without a token, BranchMe keeps local context and intentionally makes no unauthenticated GitHub request. |
-| PR auth fails | Set `GITHUB_TOKEN` or `GH_TOKEN` before starting pi, or copy `.env.example` to `.env` and fill in one token. |
+| PR auth fails | Set `GITHUB_TOKEN` or `GH_TOKEN` before starting pi, or copy `.env.example` to `.env` and fill in one token. With `BRANCHME_DOTENV_TOKEN=false` only the process environment counts. |
 | Missing PR fields | Provide all five fields, or set `BRANCHME_PR_AUTOFILL=true` in the process environment or repository `.env`. |
 | Autofill cannot infer the base | Ensure `origin/HEAD` names an existing local branch, keep a local `main`, `master`, `trunk`, or `develop` branch, or provide `baseBranch` explicitly. |
 | PR branch does not exist locally | Create or fetch/check out the local `headBranch` and `baseBranch` branches first; BranchMe does not use remote-only or cross-repository PR refs. |
