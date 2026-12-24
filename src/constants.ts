@@ -90,6 +90,49 @@ export const BRANCHME_TOOL_NAMES = [
   REMOVE_WORKTREE_TOOL_NAME,
 ] as const;
 
+/** Tools that only read: they change no Git or GitHub state and are not serialized with mutations. */
+export const BRANCHME_READ_ONLY_TOOL_NAMES = [
+  BRANCH_STATUS_TOOL_NAME,
+  LIST_BRANCHES_TOOL_NAME,
+  LIST_WORKTREES_TOOL_NAME,
+  LIST_REMOTES_TOOL_NAME,
+  GIT_STATUS_TOOL_NAME,
+  GIT_DIFF_TOOL_NAME,
+  GIT_LOG_TOOL_NAME,
+  GIT_SHOW_TOOL_NAME,
+  GIT_CONFLICTS_TOOL_NAME,
+  PULL_REQUEST_STATUS_TOOL_NAME,
+  PULL_REQUEST_CHECKS_TOOL_NAME,
+  PULL_REQUEST_FEEDBACK_TOOL_NAME,
+  PULL_REQUEST_FILES_TOOL_NAME,
+  LIST_PULL_REQUESTS_TOOL_NAME,
+] as const;
+
+/**
+ * Tools whose work needs a Git remote or the GitHub API, and therefore credentials. A host that
+ * hands a GitHub token only to the agents that need one can decide from this list.
+ * branch_status is not listed: its related pull request lookup is optional and skipped without a token.
+ */
+export const BRANCHME_NETWORK_TOOL_NAMES = [
+  FETCH_BRANCH_TOOL_NAME,
+  FETCH_REMOTE_TOOL_NAME,
+  PULL_BRANCH_TOOL_NAME,
+  PUSH_BRANCH_TOOL_NAME,
+  TRACK_BRANCH_TOOL_NAME,
+  UPDATE_FROM_BASE_TOOL_NAME,
+  LAND_BRANCH_TOOL_NAME,
+  PULL_REQUEST_TOOL_NAME,
+  PULL_REQUEST_STATUS_TOOL_NAME,
+  PULL_REQUEST_CHECKS_TOOL_NAME,
+  PULL_REQUEST_FILES_TOOL_NAME,
+  LIST_PULL_REQUESTS_TOOL_NAME,
+  PULL_REQUEST_FEEDBACK_TOOL_NAME,
+  REPLY_PULL_REQUEST_FEEDBACK_TOOL_NAME,
+  EDIT_PULL_REQUEST_TOOL_NAME,
+  MERGE_PULL_REQUEST_TOOL_NAME,
+  LABEL_PULL_REQUEST_TOOL_NAME,
+] as const;
+
 // Emulated git (e.g. Rosetta in a container) under parallel agents needs far more than 5 s for a status read.
 export const GIT_STATUS_TIMEOUT_MS = 30_000;
 // A mutation that finds another git process's *.lock retries every interval until the wait ends.

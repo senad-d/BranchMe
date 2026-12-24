@@ -19,6 +19,18 @@ test("branchMeVerdict names the outcomes that return without the requested chang
   assert.equal(branchMeVerdict(undefined), "success");
 });
 
+test("branchMeVerdict reports a landing refused before any cleanup as an error", () => {
+  const untouched = { worktree: { outcome: "refused" }, checkout: { outcome: "refused" }, branch: { outcome: "refused" }, targetSync: { mode: "not-run" } };
+  for (const refusedStep of ["cwd", "fetch", "ancestry"]) {
+    const steps = [{ step: "repository", outcome: "resolved" }, { step: refusedStep, outcome: "refused" }, { step: "worktree", outcome: "not-run" }];
+    assert.equal(branchMeVerdict({ ...untouched, steps }), "error", refusedStep);
+  }
+  const cleanupRefused = [{ step: "ancestry", outcome: "verified" }, { step: "worktree", outcome: "refused" }, { step: "branch", outcome: "refused" }, { step: "targetSync", outcome: "pull-ff" }];
+  assert.equal(branchMeVerdict({ worktree: { outcome: "refused" }, branch: { outcome: "refused" }, targetSync: { mode: "pull-ff" }, steps: cleanupRefused }), "partial_success");
+  assert.equal(branchMeVerdict({ worktree: { outcome: "removed" }, branch: { outcome: "deleted" }, targetSync: { mode: "noop" }, steps: [{ step: "ancestry", outcome: "verified" }] }), "success");
+  assert.equal(branchMeVerdict({ steps: "ancestry refused" }), "success");
+});
+
 test("withStructuredResult publishes JSON details with the verdict and keeps the result as it was", async () => {
   const nested = { a: 1, dropped: undefined, list: [undefined, Number.NaN] };
   const tool = {

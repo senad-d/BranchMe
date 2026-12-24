@@ -1,4 +1,5 @@
-import { isAbsolute, posix, win32 } from "node:path";
+import { lstat } from "node:fs/promises";
+import { isAbsolute, join, posix, win32 } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   GIT_INTEGRATION_CONFLICT_ENTRY_LIMIT,
@@ -998,6 +999,170 @@ async function requireMarkerFreeIndex(
   await requireNoConflictMarkers(pi, prepared, staged.paths.map((entry) => entry.path), true, signal);
 }
 
+interface UnmergedSides {
+  ours?: string;
+  theirs?: string;
+  /** Symlinks and gitlinks are not hashed like regular files; they are never classified. */
+  unsupported: boolean;
+}
+
+function parseUnmergedSides(output: string): Map<string, UnmergedSides> {
+  if (Buffer.byteLength(output, "utf8") > 3 * GIT_INTEGRATION_CONFLICT_RAW_OUTPUT_LIMIT_BYTES || (output && !output.endsWith("\0"))) {
+    throw new Error("conclude_merge: the unmerged index listing exceeded the safety limit or was malformed.");
+  }
+  const sides = new Map<string, UnmergedSides>();
+  for (const record of output ? output.slice(0, -1).split("\0") : []) {
+    const match = /^([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([123])\t([^\0]+)$/u.exec(record);
+    if (!match) throw new Error("conclude_merge: the unmerged index listing was malformed.");
+    const [, mode, objectId, stage, path] = match;
+    const entry = sides.get(path) ?? { unsupported: false };
+    if (mode === "120000" || mode === "160000") entry.unsupported = true;
+    if (stage === "2") entry.ours = objectId;
+    if (stage === "3") entry.theirs = objectId;
+    sides.set(path, entry);
+  }
+  return sides;
+}
+
+async function isRegularWorkingFile(worktreeRoot: string, path: string): Promise<boolean> {
+  try {
+    return (await lstat(join(worktreeRoot, path))).isFile();
+  } catch {
+    // Absent (a deletion was chosen) or not inspectable: nothing Git left in place to compare.
+    return false;
+  }
+}
+
+/** The blob identity each working file would be staged as, clean filters included. */
+async function hashWorkingFiles(
+  pi: Pick<ExtensionAPI, "exec">,
+  prepared: PreparedBranchIntegration,
+  paths: readonly string[],
+  signal?: AbortSignal,
+): Promise<Map<string, string>> {
+  const hashes = new Map<string, string>();
+  if (paths.length === 0) return hashes;
+  const result = await runGit(pi, { cwd: prepared.worktreeRoot }, ["hash-object", "--", ...paths], {
+    signal, timeout: GIT_INTEGRATION_TIMEOUT_MS, tokens: integrationTokens(prepared),
+  });
+  const identities = result.stdout.trimEnd().split("\n");
+  if (identities.length !== paths.length || !identities.every((identity) => COMMIT_PATTERN.test(identity))) {
+    throw new Error("conclude_merge: unmerged working files could not be fingerprinted.");
+  }
+  for (const [index, path] of paths.entries()) hashes.set(path, identities[index].toLowerCase());
+  return hashes;
+}
+
+/** Git writes no markers when it merges a path as binary: by content, or by its merge attribute. */
+async function wasMergedWithoutMarkers(
+  pi: Pick<ExtensionAPI, "exec">,
+  prepared: PreparedBranchIntegration,
+  path: string,
+  ours: string,
+  theirs: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const options = { signal, timeout: GIT_STATUS_TIMEOUT_MS, tokens: integrationTokens(prepared) };
+  const attribute = await runGit(pi, { cwd: prepared.worktreeRoot }, [
+    "--literal-pathspecs", "check-attr", "-z", "merge", "--", path,
+  ], options);
+  const fields = attribute.stdout.split("\0");
+  if (fields.length !== 4 || fields[0] !== path || fields[1] !== "merge") {
+    throw new Error("conclude_merge: the merge attribute of an unmerged path could not be read.");
+  }
+  if (fields[2] === "unset" || fields[2] === "binary") return true;
+  const numstat = await runGit(pi, { cwd: prepared.worktreeRoot }, [
+    "diff", "--no-ext-diff", "--no-textconv", "--numstat", ours, theirs,
+  ], options);
+  return numstat.stdout.startsWith("-\t-\t");
+}
+
+/**
+ * Unmerged paths that carry no conflict markers and still hold the version Git left in place:
+ * one side deleted the file, or Git merged it as binary and kept ours. Staging them would
+ * record a resolution that nobody chose.
+ */
+async function findUndecidedUnmarkedConflicts(
+  pi: Pick<ExtensionAPI, "exec">,
+  prepared: PreparedBranchIntegration,
+  paths: readonly string[],
+  signal?: AbortSignal,
+): Promise<string[]> {
+  if (paths.length === 0) return [];
+  const listing = await runGit(pi, { cwd: prepared.worktreeRoot }, [
+    "--literal-pathspecs", "ls-files", "-u", "-z", "--", ...paths,
+  ], { signal, timeout: GIT_STATUS_TIMEOUT_MS, tokens: integrationTokens(prepared) });
+  const sides = parseUnmergedSides(listing.stdout);
+
+  const candidates: string[] = [];
+  for (const path of paths) {
+    const entry = sides.get(path);
+    if (entry && !entry.unsupported && await isRegularWorkingFile(prepared.worktreeRoot, path)) candidates.push(path);
+  }
+  const hashes = await hashWorkingFiles(pi, prepared, candidates, signal);
+
+  const undecided: string[] = [];
+  for (const path of candidates) {
+    const { ours, theirs } = sides.get(path)!;
+    const current = hashes.get(path)!;
+    const kept = ours ?? theirs;
+    if (ours === undefined || theirs === undefined) {
+      if (kept !== undefined && current === kept.toLowerCase()) undecided.push(path);
+    } else if (current === ours.toLowerCase() && !sameCommit(ours, theirs) &&
+        await wasMergedWithoutMarkers(pi, prepared, path, ours, theirs, signal)) {
+      undecided.push(path);
+    }
+  }
+  return undecided;
+}
+
+function conflictPathEntries(paths: readonly string[]): IntegrateBranchConflictPathEntry[] {
+  return paths.map((path) => ({ path }));
+}
+
+async function requireDecidedUnmarkedConflicts(
+  pi: Pick<ExtensionAPI, "exec">,
+  prepared: PreparedBranchIntegration,
+  paths: readonly string[],
+  keepUnmarked: readonly string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  const undecided = await findUndecidedUnmarkedConflicts(pi, prepared, paths, signal);
+  const stale = keepUnmarked.filter((path) => !undecided.includes(path));
+  if (stale.length > 0) {
+    throw new Error(formatConflictPathList(
+      `conclude_merge: refused. keepUnmarked names ${stale.length} path${stale.length === 1 ? "" : "s"} that ${stale.length === 1 ? "is" : "are"} not an undecided conflict without markers right now; inspect git_conflicts and list only such paths. Nothing was staged.`,
+      { paths: conflictPathEntries(stale), omitted: 0 },
+      "Paths not accepted:",
+      "path",
+    ));
+  }
+  const remaining = undecided.filter((path) => !keepUnmarked.includes(path));
+  if (remaining.length === 0) return;
+  const single = remaining.length === 1;
+  throw new Error(formatConflictPathList(
+    `conclude_merge: refused. ${remaining.length} unmerged path${single ? " has" : "s have"} no conflict markers and still hold${single ? "s" : ""} the version Git left in place, so no side was chosen (one side deleted the file, or Git could not merge it as text). For each path: delete the file to accept the deletion, replace it with the version to keep, or list its exact path in keepUnmarked to keep the current file; git_conflicts shows which sides exist. Then retry conclude_merge or abort it. Nothing was staged.`,
+    { paths: conflictPathEntries(remaining), omitted: 0 },
+    "Undecided paths:",
+    "undecided path",
+  ));
+}
+
+function validateKeepUnmarked(request: ConcludeMergeToolInput): string[] {
+  const keepUnmarked: unknown = request.keepUnmarked;
+  if (keepUnmarked === undefined) return [];
+  if (request.action !== "conclude") throw new Error("conclude_merge keepUnmarked applies only to action \"conclude\".");
+  if (!Array.isArray(keepUnmarked) || keepUnmarked.length === 0 || keepUnmarked.length > GIT_INTEGRATION_CONFLICT_ENTRY_LIMIT ||
+      new Set(keepUnmarked).size !== keepUnmarked.length) {
+    throw new TypeError(`conclude_merge keepUnmarked must list 1 to ${GIT_INTEGRATION_CONFLICT_ENTRY_LIMIT} distinct exact paths.`);
+  }
+  for (const path of keepUnmarked) {
+    if (typeof path !== "string") throw new TypeError("conclude_merge keepUnmarked paths must be strings.");
+    requireLosslessConflictPath(path);
+  }
+  return keepUnmarked as string[];
+}
+
 async function commitResolvedMerge(
   pi: Pick<ExtensionAPI, "exec">,
   prepared: PreparedBranchIntegration,
@@ -1006,10 +1171,12 @@ async function commitResolvedMerge(
 ): Promise<ConcludeMergeConcludedDetails> {
   const rootCtx = { cwd: prepared.worktreeRoot };
   const tokens = integrationTokens(prepared);
+  const keepUnmarked = validateKeepUnmarked(request);
   const unmerged = await captureConflictPaths(pi, prepared, Number.POSITIVE_INFINITY, signal);
   const paths = unmerged.paths.map((entry) => entry.path);
   await requireNoConflictMarkers(pi, prepared, paths, false, signal);
   await requireMarkerFreeIndex(pi, prepared, signal);
+  await requireDecidedUnmarkedConflicts(pi, prepared, paths, keepUnmarked, signal);
   signal?.throwIfAborted();
   if (paths.length > 0) {
     try {
@@ -1051,6 +1218,7 @@ async function commitResolvedMerge(
     parents: { first: parents[0], second: parents[1] },
     mergeHead: prepared.sourceHead,
     resolvedPaths: unmerged.paths,
+    keptUnmarkedPaths: conflictPathEntries(keepUnmarked),
   };
 }
 
@@ -1080,6 +1248,7 @@ export async function concludeMerge(
   if (request.action !== "conclude" && request.action !== "abort") {
     throw new Error("conclude_merge action must be \"conclude\" or \"abort\".");
   }
+  validateKeepUnmarked(request);
   const worktreeRoot = await resolveIntegrationWorktreeRoot(pi, ctx, signal);
   const operation = concludeMergeWithinQueue.bind(undefined, pi, ctx, request, worktreeRoot, signal);
   return withRepositoryMutationQueue(worktreeRoot, operation);

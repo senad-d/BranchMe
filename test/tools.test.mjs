@@ -5,6 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { branchMeExtension } from "../src/extension.ts";
 import {
+  BRANCHME_NETWORK_TOOL_NAMES,
+  BRANCHME_READ_ONLY_TOOL_NAMES,
   BRANCHME_TOOL_NAMES,
   BRANCHME_COMMAND_NAME,
   BRANCH_STATUS_TOOL_NAME,
@@ -2452,4 +2454,28 @@ test("pull_request redacts GitHub API errors", async () => {
       ),
     (error) => error instanceof Error && /HTTP 401/.test(error.message) && !/secret123/.test(error.message),
   );
+});
+
+test("exported tool classifications name registered tools and stay the lists a host mirrors", () => {
+  const registered = new Set(BRANCHME_TOOL_NAMES);
+  for (const names of [BRANCHME_READ_ONLY_TOOL_NAMES, BRANCHME_NETWORK_TOOL_NAMES]) {
+    assert.equal(new Set(names).size, names.length);
+    assert.deepEqual(names.filter((name) => !registered.has(name)), []);
+  }
+  // A rename or reclassification must show up here: hosts decide token access and read-only launches from these.
+  assert.deepEqual([...BRANCHME_READ_ONLY_TOOL_NAMES].sort(), [
+    "branch_status", "git_conflicts", "git_diff", "git_log", "git_show", "git_status", "list_branches", "list_pull_requests",
+    "list_remotes", "list_worktrees", "pull_request_checks", "pull_request_feedback", "pull_request_files", "pull_request_status",
+  ]);
+  assert.deepEqual([...BRANCHME_NETWORK_TOOL_NAMES].sort(), [
+    "edit_pull_request", "fetch_branch", "fetch_remote", "label_pull_request", "land_branch", "list_pull_requests", "merge_pull_request",
+    "pull_branch", "pull_request", "pull_request_checks", "pull_request_feedback", "pull_request_files", "pull_request_status",
+    "push_branch", "reply_pull_request_feedback", "track_branch", "update_from_base",
+  ]);
+  // Every tool that changes state is outside the read-only list.
+  const mutating = BRANCHME_TOOL_NAMES.filter((name) => !BRANCHME_READ_ONLY_TOOL_NAMES.includes(name));
+  assert.equal(mutating.length, BRANCHME_TOOL_NAMES.length - BRANCHME_READ_ONLY_TOOL_NAMES.length);
+  for (const name of ["commit_changes", "conclude_merge", "push_branch", "retire_branch", "merge_pull_request", "reply_pull_request_feedback"]) {
+    assert.ok(mutating.includes(name), name);
+  }
 });

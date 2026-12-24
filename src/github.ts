@@ -20,6 +20,7 @@ import {
   validateBranchNameInput,
   type GitCommandContext,
 } from "./git.ts";
+import { looksHighConfidenceSecretContent } from "./git-commit-context.ts";
 import type {
   GitHubRepository,
   PullRequestDetails,
@@ -116,18 +117,27 @@ function trimPathSlashes(pathname: string): string {
   return pathname.slice(start, end);
 }
 
+/** owner/repo (as in GITHUB_REPOSITORY) or a github.com remote URL. */
 export function parseGitHubRepository(value: string): GitHubRepository | null {
+  const input = value.trim();
+  const shorthand = /^([^\s/:]+)\/([^\s/]+)$/u.exec(input);
+  if (shorthand) {
+    return normalizeRepository(shorthand[1] ?? "", shorthand[2] ?? "");
+  }
+  return parseGitHubRemoteUrl(input);
+}
+
+/**
+ * A Git remote URL on github.com: scp-like, https or ssh. Never the owner/repo
+ * shorthand: as a remote URL that text is a relative path to a local repository.
+ */
+export function parseGitHubRemoteUrl(value: string): GitHubRepository | null {
   const input = value.trim();
   if (!input) return null;
 
   const scpLike = /^git@github\.com:([^\s/]+)\/([^\s/]+)$/iu.exec(input);
   if (scpLike) {
     return normalizeRepository(scpLike[1] ?? "", scpLike[2] ?? "");
-  }
-
-  const shorthand = /^([^\s/:]+)\/([^\s/]+)$/u.exec(input);
-  if (shorthand) {
-    return normalizeRepository(shorthand[1] ?? "", shorthand[2] ?? "");
   }
 
   let parsed: URL;
@@ -351,7 +361,7 @@ export async function resolveGitHubRepository(
 ): Promise<GitHubRepository> {
   await getGitRoot(pi, ctx, signal);
   const originUrl = await getOriginUrl(pi, ctx, signal);
-  const localRepository = originUrl ? parseGitHubRepository(originUrl) : null;
+  const localRepository = originUrl ? parseGitHubRemoteUrl(originUrl) : null;
   const envValue = env.GITHUB_REPOSITORY?.trim();
   const envRepository = envValue ? parseGitHubRepository(envValue) : null;
 
@@ -421,6 +431,16 @@ export function validatePullRequestBranchRef(value: unknown, field: "headBranch"
   validatePullRequestRefCharacters(ref, field);
   validatePullRequestRefPathShape(ref, field);
   validatePullRequestRefSegments(ref, field);
+}
+
+/**
+ * Text bound for GitHub is published: it must not carry the active token or a recognizable
+ * secret. Only the exact token and high-confidence patterns block, so prose about tokens passes.
+ */
+export function requirePublishableText(value: string, field: string, token: string): void {
+  if ((token.length > 0 && value.includes(token)) || looksHighConfidenceSecretContent(value)) {
+    throw new Error(`${field} appears to contain a credential; remove it before publishing to GitHub. Nothing was sent.`);
+  }
 }
 
 function validatePullRequestInput(input: unknown): asserts input is PullRequestInput {
@@ -1107,6 +1127,8 @@ export async function createGitHubPullRequest(
 ): Promise<PullRequestDetails> {
   validateGitHubRepository(repository);
   validatePullRequestInput(input);
+  requirePublishableText(input.title, "title", token);
+  requirePublishableText(input.body, "body", token);
 
   const fetchImpl = requireFetchImplementation(options.fetchImpl ?? globalThis.fetch);
   const url = `${GITHUB_API_BASE_URL}/repos/${encodePathSegment(repository.owner)}/${encodePathSegment(repository.repo)}/pulls`;

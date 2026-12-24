@@ -75,6 +75,7 @@ import {
   ensureGitHubBranchExists,
   redactSecrets,
   repositoryLabel,
+  requirePublishableText,
   resolveGitHubRepository,
   resolveGitHubToken,
   resolvePullRequestAutofill,
@@ -830,8 +831,9 @@ export function registerBranchMeTools(host: Pick<ExtensionAPI, "registerTool" | 
       const env = options.env ?? process.env;
       const tokens = [env.GITHUB_TOKEN, env.GH_TOKEN].filter((token): token is string => Boolean(token));
       const details = params.baseRef === undefined ? await rebaseCurrentBranch(pi, ctx, signal) : await rebaseOntoBase(pi, ctx, params.baseRef, signal, tokens);
+      const warning = "publicationWarning" in details ? ` ${details.publicationWarning}` : "";
       return {
-        content: [{ type: "text", text: `Rebased current branch ${details.currentBranch} onto ${details.upstream}.` }],
+        content: [{ type: "text", text: `Rebased current branch ${details.currentBranch} onto ${details.upstream}.${warning}` }],
         details,
       };
     },
@@ -909,7 +911,9 @@ export function registerBranchMeTools(host: Pick<ExtensionAPI, "registerTool" | 
     async execute(_toolCallId, _params, signal, _onUpdate, ctx) {
       const details = await pushCurrentBranch(pi, ctx, signal);
       const action = details.mode === "publish" ? "Published" : "Pushed";
-      const remoteState = details.remoteHead === details.head ? "matches" : `is at ${details.remoteHead}`;
+      let remoteState = details.remoteHead === details.head ? "matches" : `is at ${details.remoteHead}`;
+      if (details.remoteHead === null) remoteState = "was not read back (no remote-tracking ref here, and the remote did not answer); git reported the push as accepted";
+      else if (details.remoteHeadSource === "ls-remote") remoteState += " on the remote (this clone keeps no remote-tracking ref for it)";
       return {
         content: [{ type: "text", text: `${action} current branch ${details.currentBranch} at ${details.head}; ${details.remoteTrackingRef} ${remoteState}.` }],
         details,
@@ -939,6 +943,9 @@ export function registerBranchMeTools(host: Pick<ExtensionAPI, "registerTool" | 
 
         try {
           const resolved = await resolvePullRequestInput(pi, rootCtx, params, branches, [token], signal);
+          // Before any GitHub request, the branch preflight included.
+          requirePublishableText(resolved.input.title, "title", token);
+          requirePublishableText(resolved.input.body, "body", token);
           const headBranch = await ensureGitHubBranchExists(repository, resolved.input.headBranch, "headBranch", token, {
             fetchImpl: options.fetchImpl,
             signal,

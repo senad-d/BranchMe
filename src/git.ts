@@ -2429,6 +2429,9 @@ export function validateBranchNameInput(branchName: unknown, label = "Branch nam
     throw new Error(`${label} cannot contain NUL, newline, or control characters.`);
   }
   if (/\s/u.test(branchName)) throw new Error(`${label} cannot contain whitespace.`);
+  // git check-ref-format --branch expands @{-N} to another branch's name, so the name
+  // acted on would differ from the one validated and reported. No ref name may hold "@{".
+  if (branchName.includes("@{")) throw new Error(`${label} cannot contain '@{'.`);
 }
 
 export async function validateBranchName(
@@ -3046,6 +3049,48 @@ export async function rebaseCurrentBranch(
   });
 }
 
+interface PushedRemoteHead {
+  head: string | null;
+  source: PushBranchDetails["remoteHeadSource"];
+}
+
+/**
+ * A clone whose fetch refspec does not map the pushed branch (git clone --single-branch,
+ * which --depth implies) keeps no remote-tracking ref for it. The push already succeeded,
+ * so the receipt asks the remote instead of failing; an unanswered question leaves it null.
+ */
+async function readPushedRemoteHead(
+  pi: Pick<ExtensionAPI, "exec">,
+  ctx: GitCommandContext,
+  target: PushTarget,
+  remoteTrackingRef: string,
+  signal?: AbortSignal,
+): Promise<PushedRemoteHead> {
+  try {
+    return { head: await getRemoteTrackingRefCommit(pi, ctx, remoteTrackingRef, signal), source: "remote-tracking-ref" };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+  }
+  let listed: GitExecResult;
+  try {
+    listed = await runGit(pi, ctx, ["ls-remote", "--refs", "--", target.remote, target.remoteRef], {
+      signal,
+      timeout: GIT_FETCH_TIMEOUT_MS,
+      allowFailure: true,
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return { head: null, source: "unverified" };
+  }
+  for (const line of listed.code === 0 ? listed.stdout.split("\n") : []) {
+    const [objectId, ref] = line.split("\t");
+    if (ref === target.remoteRef && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(objectId)) {
+      return { head: objectId.toLowerCase(), source: "ls-remote" };
+    }
+  }
+  return { head: null, source: "unverified" };
+}
+
 export async function pushCurrentBranch(
   pi: Pick<ExtensionAPI, "exec">,
   ctx: GitCommandContext,
@@ -3065,7 +3110,7 @@ export async function pushCurrentBranch(
     // back is the remote-visible HEAD the receipt proves, without another fetch.
     const remoteTrackingRef = `${target.remote}/${target.remoteRef.replace(/^refs\/heads\//u, "")}`;
     const head = await getVerifiedRefCommit(pi, rootCtx, "HEAD", "HEAD", signal);
-    const remoteHead = await getRemoteTrackingRefCommit(pi, rootCtx, remoteTrackingRef, signal);
+    const remote = await readPushedRemoteHead(pi, rootCtx, target, remoteTrackingRef, signal);
 
     return {
       repoRoot,
@@ -3078,7 +3123,8 @@ export async function pushCurrentBranch(
       output: safeOutput(result.stdout || result.stderr),
       head,
       remoteTrackingRef: safeDetail(remoteTrackingRef),
-      remoteHead,
+      remoteHead: remote.head,
+      remoteHeadSource: remote.source,
     };
   });
 }

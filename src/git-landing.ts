@@ -32,7 +32,7 @@ import {
 import { retireBranchWithinQueue } from "./git-retirement.ts";
 import { blockerGuidance } from "./blocker-guidance.ts";
 import { redactSecrets } from "./redaction.ts";
-import { getGitHubPullRequest, parseGitHubRepository, repositoriesEqual, resolveGitHubRepository, resolveGitHubToken, type RelatedPullRequestLookupOptions } from "./github.ts";
+import { getGitHubPullRequest, parseGitHubRemoteUrl, repositoriesEqual, resolveGitHubRepository, resolveGitHubToken, type RelatedPullRequestLookupOptions } from "./github.ts";
 import type { AheadBehindCount } from "./types.ts";
 
 type GitAPI = Pick<ExtensionAPI, "exec">;
@@ -425,6 +425,11 @@ async function commitContains(pi: GitAPI, ctx: GitCommandContext, ancestor: stri
   }
 }
 
+async function commitIsAvailable(pi: GitAPI, ctx: GitCommandContext, commit: string, signal?: AbortSignal): Promise<boolean> {
+  const result = await runGit(pi, ctx, ["cat-file", "-e", `${commit}^{commit}`], { signal, allowFailure: true });
+  return result.code === 0;
+}
+
 async function verifyLandingPullRequest(
   pi: GitAPI,
   ctx: GitCommandContext,
@@ -435,7 +440,7 @@ async function verifyLandingPullRequest(
 ): Promise<void> {
   const repository = await resolveGitHubRepository(pi, ctx, signal, options.env);
   const remoteUrl = await runGit(pi, ctx, ["remote", "get-url", receipt.remote], { signal });
-  const remoteRepository = parseGitHubRepository(remoteUrl.stdout.trim());
+  const remoteRepository = parseGitHubRemoteUrl(remoteUrl.stdout.trim());
   if (!remoteRepository || !repositoriesEqual(repository, remoteRepository)) {
     throw new Error("Landing remote does not match the GitHub repository used for PR evidence.");
   }
@@ -449,6 +454,10 @@ async function verifyLandingPullRequest(
   const sourceInHead = receipt.sourceHead === null || pr.headSha === receipt.sourceHead ||
     await commitContains(pi, ctx, receipt.sourceHead, pr.headSha, signal);
   if (!sourceInHead) {
+    // Without the merged head in this clone, containment is unknown: neither proven nor disproven.
+    if (!(await commitIsAvailable(pi, ctx, pr.headSha, signal))) {
+      throw new Error(`The merged PR head ${pr.headSha.slice(0, 12)} is not available in this clone, so the local source branch cannot be proven contained in it; landing refused to keep the branch.`);
+    }
     throw new Error("The local source branch has commits the merged PR head does not contain; landing refused to keep them.");
   }
   if (!receipt.remoteTargetHead || !(await isCommitAncestor(pi, ctx, pr.mergeCommitSha, receipt.remoteTargetHead, signal))) {

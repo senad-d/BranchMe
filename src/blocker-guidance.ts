@@ -28,6 +28,12 @@ const BLOCKER_RULES: readonly BlockerRule[] = [
     resolve: "retry the same call once; if it fails again, report the interrupted command and stop. Check local Git performance/state for local commands, and connectivity/credentials for network commands; a timeout alone does not prove the remote is unreachable.",
   },
   {
+    // A rejected fetch, not a rejected push: the cached remote-tracking ref cannot fast-forward.
+    pattern: /git (?:-C .+? )?(?:-c \S+ )*fetch [^\n]*failed[\s\S]*(?:\[rejected\]|non-fast-forward)/u,
+    why: "the remote branch was rewritten (force-pushed), so its cached remote-tracking ref cannot fast-forward.",
+    resolve: "fetch_remote refreshes that remote's branch cache, rewritten branches included; then retry the same call once. Report a rewritten base branch before merging it.",
+  },
+  {
     pattern: /\[rejected\]|non-fast-forward|\(fetch first\)|Updates were rejected/iu,
     why: "the remote branch has commits the local branch does not.",
     resolve: "fetch_branch, then pull_branch (or rebase_branch when history rewriting is authorized), then push_branch again; never force-push without explicit authorization.",
@@ -66,6 +72,11 @@ const BLOCKER_RULES: readonly BlockerRule[] = [
     pattern: /Target checkout has tracked changes/iu,
     why: "the target branch's checkout has tracked changes, so it was not updated.",
     resolve: "commit or hand off those changes, then pull_branch in that checkout.",
+  },
+  {
+    pattern: /no conflict markers and still holds?\b/iu,
+    why: "a conflict without markers is still as Git left it, so no side was chosen.",
+    resolve: "read its sides with git_conflicts; the step that owns the file deletes it, replaces it, or confirms the current file by passing its exact path in conclude_merge keepUnmarked. Report a choice the assignment does not decide.",
   },
   {
     pattern: /in-progress Git operation|must be completed or aborted|merge is in progress/iu,
@@ -111,6 +122,16 @@ const BLOCKER_RULES: readonly BlockerRule[] = [
     pattern: /Local branch .* does not exist|local branch '.*' does not exist|Local target branch (does not exist|is absent)/iu,
     why: "no local branch has that name.",
     resolve: "list_branches to check names (fetch_remote first for remote branches); track_branch creates a local branch from a remote one.",
+  },
+  {
+    pattern: /Host readiness is blocked/iu,
+    why: "GitHub does not report the pull request as ready to merge.",
+    resolve: "pull_request_checks shows each state. mergeable=UNKNOWN clears on a retry after a few seconds; mergeState=BEHIND needs update_from_base then push_branch; DIRTY needs its conflict resolved; pending or failing checks and a missing review belong to their owner. Never bypass.",
+  },
+  {
+    pattern: /merged PR head \S+ is not available in this clone/iu,
+    why: "the pull request received commits this clone never fetched, so the local branch cannot be compared with the merged head.",
+    resolve: "fetch_branch with branch set to the source branch when the remote still has it, then retry land_branch once; otherwise report that the local branch needs a person's review before it is retired.",
   },
   {
     pattern: /has commits the merged PR head does not contain/iu,

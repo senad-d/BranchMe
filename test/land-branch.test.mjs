@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import test from "node:test";
 import { landBranch, formatLandBranch } from "../src/git-landing.ts";
+import { branchMeVerdict } from "../src/structured-result.ts";
 import { registerBranchMeTools } from "../src/tools/branchme-tools.ts";
 import { LAND_BRANCH_TOOL_NAME, BRANCHME_TOOL_NAMES } from "../src/constants.ts";
 
@@ -246,6 +247,7 @@ test("unmerged source refuses all cleanup and target sync", async (t) => {
   assert.equal(receipt.worktree.outcome, "refused");
   assert.equal(receipt.branch.outcome, "refused");
   assert.equal(receipt.targetSync.mode, "not-run");
+  assert.equal(branchMeVerdict(receipt), "error");
   assert.equal(await head(f.root, `refs/heads/${sourceBranch}`), f.sourceHead);
   assert.equal(await head(f.root), f.before);
   await access(f.worktree);
@@ -262,6 +264,7 @@ test("untracked non-ignored file refuses removal and retirement but still syncs 
   assert.equal(receipt.branch.outcome, "refused");
   assert.equal(receipt.targetSync.mode, "pull-ff");
   assert.equal(receipt.targetSync.after, f.sourceHead);
+  assert.equal(branchMeVerdict(receipt), "partial_success");
   assert.equal(await head(f.root, `refs/heads/${sourceBranch}`), f.sourceHead);
   assert.equal(await readFile(join(f.worktree, "untracked.txt"), "utf8"), "preserve me\n");
 });
@@ -525,6 +528,22 @@ test("PR landing keeps a local branch with commits the merged PR head lacks", as
   const receipt = await prLand(f);
   assert.equal(receipt.branch.outcome, "refused");
   assert.match(formatLandBranch(receipt), /has commits the merged PR head does not contain[\s\S]*\nResolve: report the branch and the PR/u);
+});
+
+test("PR landing reports a merged PR head this clone never fetched as unverifiable, not as extra local commits", async (t) => {
+  const f = await rewrittenFixture(t);
+  const unfetchedHead = "f".repeat(40);
+  const receipt = await prLand(f, { ...f.pr, head: { ...f.pr.head, sha: unfetchedHead } });
+  assert.equal(receipt.worktree.outcome, "refused");
+  assert.equal(receipt.branch.outcome, "refused");
+  assert.equal(receipt.targetSync.mode, "not-run");
+  assert.equal(branchMeVerdict(receipt), "error");
+  assert.equal(await head(f.root, `refs/heads/${sourceBranch}`), f.sourceHead);
+  assert.match(
+    formatLandBranch(receipt),
+    /The merged PR head ffffffffffff is not available in this clone, so the local source branch cannot be proven contained in it; landing refused to keep the branch\.\nBlocked: the pull request received commits this clone never fetched[^\n]*\nResolve: fetch_branch with branch set to the source branch/u,
+  );
+  assert.doesNotMatch(formatLandBranch(receipt), /has commits the merged PR head does not contain/u);
 });
 
 test("PR landing refuses open, unmerged, wrong-identity and unreachable-merge evidence", async (t) => {

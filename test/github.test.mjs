@@ -7,6 +7,7 @@ import {
   createGitHubPullRequest,
   ensureGitHubBranchExists,
   lookupRelatedPullRequest,
+  parseGitHubRemoteUrl,
   parseGitHubRepository,
   redactSecrets,
   resolveGitHubRepository,
@@ -60,6 +61,29 @@ test("parseGitHubRepository supports HTTPS, SSH, and owner/repo formats", () => 
   assert.equal(parseGitHubRepository("https://github.com/senad-d/branchme/extra"), null);
   assert.equal(parseGitHubRepository("https://github.com/senad-d//branchme"), null);
   assert.equal(parseGitHubRepository("https://example.com/senad-d/branchme.git"), null);
+});
+
+test("parseGitHubRemoteUrl accepts github.com remote URLs but never the owner/repo shorthand", () => {
+  for (const url of ["https://github.com/senad-d/branchme.git", "git@github.com:senad-d/branchme.git", "ssh://git@github.com/senad-d/branchme.git"]) {
+    assert.deepEqual(parseGitHubRemoteUrl(url), { owner: "senad-d", repo: "branchme" }, url);
+  }
+  // As a remote URL these are relative paths to a local repository, not GitHub repositories.
+  for (const url of ["senad-d/branchme", "backups/repo.git", "../other/repo", "", "https://example.com/senad-d/branchme.git"]) {
+    assert.equal(parseGitHubRemoteUrl(url), null, url);
+  }
+});
+
+test("resolveGitHubRepository does not read a relative-path origin as a GitHub repository", async () => {
+  const pi = makePi({
+    ["rev-parse\0--show-toplevel"]: { stdout: "/repo\n" },
+    ["remote\0get-url\0origin"]: { stdout: "backups/repo.git\n" },
+  });
+
+  await assert.rejects(() => resolveGitHubRepository(pi, ctx, undefined, {}), /Unable to resolve a GitHub repository/u);
+  assert.deepEqual(
+    await resolveGitHubRepository(pi, ctx, undefined, { GITHUB_REPOSITORY: "senad-d/branchme" }),
+    { owner: "senad-d", repo: "branchme" },
+  );
 });
 
 test("resolveGitHubRepository uses current repository and fails closed on mismatch", async () => {
@@ -617,6 +641,32 @@ test("createGitHubPullRequest validates repository owner and repo before fetch",
       (error) => error instanceof Error && messagePattern.test(error.message) && !/secret123/u.test(error.message),
     );
     assert.equal(called, false, `${repository.owner}/${repository.repo} should fail before fetch`);
+  }
+});
+
+test("createGitHubPullRequest refuses a title or body that carries a credential before any request", async () => {
+  const requests = [];
+  const fetchImpl = async (url) => {
+    requests.push(url);
+    throw new Error("no request expected");
+  };
+  const activeToken = "ghp_secret123";
+  const pull = { headBranch: "feature/current", baseBranch: "main", title: "Add BranchMe", body: "Body", draft: false };
+  const leaks = [
+    [{ ...pull, body: `Debug: ${activeToken}` }, /body appears to contain a credential/u],
+    [{ ...pull, title: `Use ${activeToken}` }, /title appears to contain a credential/u],
+    [{ ...pull, body: `AWS key AKIA${"ABCDEFGH12345678"}` }, /body appears to contain a credential/u],
+    [{ ...pull, body: `github_pat_${"a1B2".repeat(10)}` }, /body appears to contain a credential/u],
+  ];
+  for (const [input, pattern] of leaks) {
+    await assert.rejects(() => createGitHubPullRequest({ owner: "senad-d", repo: "branchme" }, input, activeToken, { fetchImpl }), pattern);
+  }
+  assert.deepEqual(requests, []);
+
+  // Prose about tokens and placeholder values are not credentials.
+  const accepted = async () => new Response(JSON.stringify({ number: 1, html_url: "https://github.com/senad-d/branchme/pull/1", state: "open" }), { status: 201 });
+  for (const body of ["Rotate the token: see docs", "Set `GITHUB_TOKEN=<your token>` first", "Authorization: Bearer example-not-real-token-value-000000"]) {
+    await createGitHubPullRequest({ owner: "senad-d", repo: "branchme" }, { ...pull, body }, activeToken, { fetchImpl: accepted });
   }
 });
 

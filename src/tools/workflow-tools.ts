@@ -2,7 +2,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { StringEnum } from "./string-enum.ts";
 import {
-  CONCLUDE_MERGE_TOOL_NAME, GIT_CONTEXT_VALUE_LIMIT_CHARS, PULL_REQUEST_FEEDBACK_TOOL_NAME, PULL_REQUEST_REPLY_BODY_LIMIT_CHARS,
+  CONCLUDE_MERGE_TOOL_NAME, GIT_CONTEXT_VALUE_LIMIT_CHARS, GIT_INTEGRATION_CONFLICT_ENTRY_LIMIT, GIT_WORKTREE_PATH_LIMIT_CHARS,
+  PULL_REQUEST_FEEDBACK_TOOL_NAME, PULL_REQUEST_REPLY_BODY_LIMIT_CHARS,
   LABEL_PULL_REQUEST_TOOL_NAME, LIST_PULL_REQUESTS_TOOL_NAME, PULL_REQUEST_FILES_TOOL_NAME, PULL_REQUEST_LABEL_LIMIT, PULL_REQUEST_STATUS_TOOL_NAME,
   REPLY_PULL_REQUEST_FEEDBACK_TOOL_NAME, TRACK_BRANCH_TOOL_NAME, UPDATE_FROM_BASE_TOOL_NAME,
 } from "../constants.ts";
@@ -50,8 +51,10 @@ export function formatConcludeMerge(details: ConcludeMergeDetails): string {
     return `conclude_merge: aborted. git merge --abort restored ${branch} to HEAD ${shortCommit(details.head)}; MERGE_HEAD ${shortCommit(details.mergeHead)} is cleared, no Git operation is in progress, and tracked files are clean.`;
   }
   const count = details.resolvedPaths.length;
+  const kept = details.keptUnmarkedPaths.length;
+  const keptNote = kept === 0 ? "" : ` ${kept} of them had no conflict markers and ${kept === 1 ? "was" : "were"} kept as the working tree held ${kept === 1 ? "it" : "them"} (keepUnmarked).`;
   return formatConflictPathList(
-    `conclude_merge: concluded. Committed merge ${shortCommit(details.heads.after)} on ${branch} with parents ${shortCommit(details.parents.first)} (previous HEAD) and ${shortCommit(details.parents.second)} (MERGE_HEAD); MERGE_HEAD is cleared and both parents were verified. Only the ${count} resolved path${count === 1 ? "" : "s"} listed below ${count === 1 ? "was" : "were"} staged during this call; other working-tree changes remain unstaged. The commit includes all previously staged entries.`,
+    `conclude_merge: concluded. Committed merge ${shortCommit(details.heads.after)} on ${branch} with parents ${shortCommit(details.parents.first)} (previous HEAD) and ${shortCommit(details.parents.second)} (MERGE_HEAD); MERGE_HEAD is cleared and both parents were verified. Only the ${count} resolved path${count === 1 ? "" : "s"} listed below ${count === 1 ? "was" : "were"} staged during this call; other working-tree changes remain unstaged.${keptNote} The commit includes all previously staged entries.`,
     { paths: details.resolvedPaths, omitted: 0 },
     "Resolved paths:",
     "resolved path",
@@ -233,6 +236,11 @@ export function registerWorkflowTools(pi: Pick<ExtensionAPI, "registerTool" | "e
       action: StringEnum(["conclude", "abort"] as const, {
         description: "conclude: after conflicts are resolved, stage currently unmerged paths and commit the entire index as a merge. abort: abandon the merge and verify restoration. Neither action resolves conflict contents.",
       }),
+      keepUnmarked: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: GIT_WORKTREE_PATH_LIMIT_CHARS }), {
+        minItems: 1,
+        maxItems: GIT_INTEGRATION_CONFLICT_ENTRY_LIMIT,
+        description: "conclude only: exact unmerged paths without conflict markers (one side deleted the file, or it is binary) whose current working-tree file is the intended resolution. Refused for any path that is not such an undecided conflict; never stages other paths.",
+      })),
       worktreePath: Type.Optional(Type.String({ minLength: 1, description: "Absolute root path of another worktree of the same repository to act on; omit for the current one." })),
     }, { additionalProperties: false }),
     async execute(_id, params, signal, _update, ctx) {
