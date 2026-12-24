@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { redactSecrets } from "./redaction.ts";
 import {
+  DOTENV_TOKEN_ENV_NAME,
   GITHUB_API_BASE_URL,
   GITHUB_API_VERSION,
   GITHUB_RELATED_PR_TIMEOUT_MS,
@@ -315,13 +316,25 @@ async function readDotEnvValues(
   return parseDotEnvValues(contents);
 }
 
-function parsePullRequestAutofillValue(value: string): boolean {
+function parseBooleanSetting(name: string, value: string): boolean {
   const normalized = value.trim().toLowerCase();
   if (["1", "true", "yes", "on"].includes(normalized)) return true;
   if (["0", "false", "no", "off"].includes(normalized)) return false;
-  throw new Error(
-    `${PULL_REQUEST_AUTOFILL_ENV_NAME} must be one of true, false, 1, 0, yes, no, on, or off.`,
-  );
+  throw new Error(`${name} must be one of true, false, 1, 0, yes, no, on, or off.`);
+}
+
+function parsePullRequestAutofillValue(value: string): boolean {
+  return parseBooleanSetting(PULL_REQUEST_AUTOFILL_ENV_NAME, value);
+}
+
+/**
+ * Whether a GitHub token may be taken from the repository .env. Read from the process
+ * environment only, so a host can keep a token from the sessions it gives none, and a
+ * repository file cannot turn the fallback back on. Enabled unless set to a false value.
+ */
+export function resolveDotEnvTokenFallback(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env[DOTENV_TOKEN_ENV_NAME];
+  return value === undefined ? true : parseBooleanSetting(DOTENV_TOKEN_ENV_NAME, value);
 }
 
 export async function resolvePullRequestAutofill(
@@ -342,6 +355,13 @@ export async function resolveGitHubToken(
 ): Promise<TokenResolution> {
   const processToken = resolveProcessToken(env);
   if (processToken) return processToken;
+
+  if (!resolveDotEnvTokenFallback(env)) {
+    // The file is not opened at all: no token in it can reach a request or a child process.
+    throw new Error(
+      `GitHub token is required. Set GITHUB_TOKEN or GH_TOKEN in the process environment; the repository .env fallback is turned off by ${DOTENV_TOKEN_ENV_NAME}.`,
+    );
+  }
 
   const dotEnvTokens = await readDotEnvValues(options.cwd, options.signal);
   const githubToken = dotEnvTokens.GITHUB_TOKEN?.trim();

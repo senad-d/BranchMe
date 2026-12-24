@@ -44,6 +44,8 @@ export const INTEGRATE_BRANCH_TOOL_NAME = "integrate_branch";
 export const RETIRE_BRANCH_TOOL_NAME = "retire_branch";
 export const LAND_BRANCH_TOOL_NAME = "land_branch";
 export const PULL_REQUEST_AUTOFILL_ENV_NAME = "BRANCHME_PR_AUTOFILL";
+// Process environment only: "false" stops BranchMe from taking a GitHub token from the repository .env.
+export const DOTENV_TOKEN_ENV_NAME = "BRANCHME_DOTENV_TOKEN";
 
 export const BRANCHME_TOOL_NAMES = [
   BRANCH_STATUS_TOOL_NAME,

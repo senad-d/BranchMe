@@ -46,6 +46,20 @@ test("merge readiness and landing evidence refusals name their own next step", (
   );
 });
 
+test("a missing token names the process environment when the .env fallback is off", () => {
+  assert.equal(
+    blockerGuidance("GitHub token is required. Set GITHUB_TOKEN or GH_TOKEN in the process environment; the repository .env fallback is turned off by BRANCHME_DOTENV_TOKEN."),
+    [
+      "Blocked: no GitHub token is in the process environment, and this session does not take one from the repository .env.",
+      "Resolve: the session needs GITHUB_TOKEN or GH_TOKEN in its process environment before it starts; no tool call can add one, so report that the session has no GitHub access.",
+    ].join("\n"),
+  );
+  assert.match(
+    blockerGuidance("GitHub token is required. Set GITHUB_TOKEN or GH_TOKEN in the process environment or repository .env file."),
+    /^Blocked: no GitHub token was found\.\nResolve: set GITHUB_TOKEN or GH_TOKEN in the process environment or the repository \.env, then retry\.$/u,
+  );
+});
+
 test("Git timeouts do not mislabel local failures as unreachable remotes", () => {
   for (const command of ["git diff", "git status", "git fetch"]) {
     const guidance = blockerGuidance(`${command} failed (killed): command was killed or timed out`);

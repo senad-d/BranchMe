@@ -72,6 +72,26 @@ test("network Git accepts process and .env tokens without putting them in comman
   }
 });
 
+test("the .env token never reaches network Git once BRANCHME_DOTENV_TOKEN turns the fallback off", { skip: process.platform === "win32" }, async (t) => {
+  const cwd = await temporaryCwd(t);
+  await writeFile(join(cwd, ".env"), "GH_TOKEN=ghp_transportFixture\n");
+  const probe = join(cwd, "probe.sh");
+  await writeFile(probe, "#!/bin/sh\nprintf 'child-token=%s\\n' \"${BRANCHME_GIT_TOKEN:-none}\" >&2\nexit 1\n");
+  await chmod(probe, 0o755);
+  // The ext transport runs a program in Git's child environment: what a hook or helper would see.
+  const ext = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.ext.allow", GIT_CONFIG_VALUE_0: "always" };
+  const childToken = async (extra) => {
+    const result = await withGitTransport(networkPi, isolatedEnv({ ...ext, ...extra })).exec("git", ["ls-remote", `ext::${probe}`], { cwd, timeout: 20_000 });
+    return /child-token=(\S+)/u.exec(result.stderr)?.[1];
+  };
+
+  assert.equal(await childToken({}), "ghp_transportFixture");
+  assert.equal(await childToken({ BRANCHME_DOTENV_TOKEN: "false" }), "none");
+  assert.equal(await childToken({ BRANCHME_DOTENV_TOKEN: "false", GITHUB_TOKEN: "ghp_transportProcess" }), "ghp_transportProcess");
+  // An invalid value fails closed: no file token is handed to Git.
+  assert.equal(await childToken({ BRANCHME_DOTENV_TOKEN: "sometimes" }), "none");
+});
+
 test("a pre-aborted network call does not spawn Git", async (t) => {
   const cwd = await temporaryCwd(t);
   const controller = new AbortController();

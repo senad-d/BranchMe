@@ -95,6 +95,11 @@ const BLOCKER_RULES: readonly BlockerRule[] = [
     resolve: "use list_remotes then set_upstream for an existing remote-tracking branch; push_branch publishes and sets tracking, while track_branch creates a new local tracking checkout.",
   },
   {
+    pattern: /repository \.env fallback is turned off/iu,
+    why: "no GitHub token is in the process environment, and this session does not take one from the repository .env.",
+    resolve: "the session needs GITHUB_TOKEN or GH_TOKEN in its process environment before it starts; no tool call can add one, so report that the session has no GitHub access.",
+  },
+  {
     pattern: /GitHub token is required/iu,
     why: "no GitHub token was found.",
     resolve: "set GITHUB_TOKEN or GH_TOKEN in the process environment or the repository .env, then retry.",
