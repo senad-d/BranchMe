@@ -1105,9 +1105,9 @@ async function findUndecidedUnmarkedConflicts(
   for (const path of candidates) {
     const { ours, theirs } = sides.get(path)!;
     const current = hashes.get(path)!;
-    const kept = ours ?? theirs;
     if (ours === undefined || theirs === undefined) {
-      if (kept !== undefined && current === kept.toLowerCase()) undecided.push(path);
+      const kept = (ours ?? theirs)?.toLowerCase();
+      if (kept !== undefined && current === kept) undecided.push(path);
     } else if (current === ours.toLowerCase() && !sameCommit(ours, theirs) &&
         await wasMergedWithoutMarkers(pi, prepared, path, ours, theirs, signal)) {
       undecided.push(path);

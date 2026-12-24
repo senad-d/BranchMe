@@ -67,7 +67,8 @@ export function formatConcludeMerge(details: ConcludeMergeDetails): string {
   }
   const count = details.resolvedPaths.length;
   const kept = details.keptUnmarkedPaths.length;
-  const keptNote = kept === 0 ? "" : ` ${kept} of them had no conflict markers and ${kept === 1 ? "was" : "were"} kept as the working tree held ${kept === 1 ? "it" : "them"} (keepUnmarked).`;
+  const keptAction = kept === 1 ? "was kept as the working tree held it" : "were kept as the working tree held them";
+  const keptNote = kept === 0 ? "" : ` ${kept} of them had no conflict markers and ${keptAction} (keepUnmarked).`;
   return formatConflictPathList(
     `conclude_merge: concluded. Committed merge ${shortCommit(details.heads.after)} on ${branch} with parents ${shortCommit(details.parents.first)} (previous HEAD) and ${shortCommit(details.parents.second)} (MERGE_HEAD); MERGE_HEAD is cleared and both parents were verified. Only the ${count} resolved path${count === 1 ? "" : "s"} listed below ${count === 1 ? "was" : "were"} staged during this call; other working-tree changes remain unstaged.${keptNote} The commit includes all previously staged entries.`,
     { paths: details.resolvedPaths, omitted: 0 },
