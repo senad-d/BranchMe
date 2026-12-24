@@ -86,7 +86,7 @@ Originally approved on 2026-06-30. Updated to describe the implemented `0.3.1` p
 | Tool | `retire_branch` | Delete one exact verified local branch ref | Expected-`HEAD` lease; exact target ancestry; explicit force for unmerged history; local-only |
 | Tool | `land_branch` | Post-host-merge cleanup and final target sync in one call | Remote ancestry or exact merged-PR evidence gate, ignored-residue deletion, leased local source deletion, per-step receipts; run from repository root |
 | Tool | `change_branch` | Switch to an existing local branch | Rejects dirty worktrees |
-| Tool | `fetch_branch` | Refresh a configured upstream or explicit remote branch's tracking ref | Explicit fetch refspec; no checkout change |
+| Tool | `fetch_branch` | Refresh a configured upstream or explicit remote branch's tracking ref | Explicit forced refspec for that tracking ref only; rewrite reported; symbolic destination refused; no checkout change |
 | Tool | `pull_branch` | Fast-forward the clean current branch | No rebase, merge commit, or autostash |
 | Tool | `rebase_branch` | Rebase onto configured upstream or explicit captured local base | Explicit rewrite; no fetch/force-push; explicit-base failure verifies restoration |
 | Tool | `create_branch` | Create and check out a new branch at HEAD or explicit captured base | No fetch/inferred tracking; fails when invalid or already present |

@@ -12,7 +12,6 @@ Changes proposed for pi-mission after the BranchMe 0.4.3 review. Nothing here is
 ## Decisions for the owner
 
 - **D1** Should BranchMe get a process-environment switch that turns off its repository `.env` token fallback, so Mission can enforce its token boundary (task 6)?
-- **D2** Should targeted fetches in BranchMe force the remote-tracking update, as `fetch_remote` does? Today a force-pushed branch needs `fetch_remote` first (task 4 covers the prompt side only).
 
 ## Tasks
 
@@ -24,7 +23,7 @@ Changes proposed for pi-mission after the BranchMe 0.4.3 review. Nothing here is
 The release changes tool behavior that agent prompts and the mirror describe.
 
 #### How
-Raise the version in the three pin locations. In the mirror, add `keepUnmarked` to `conclude_merge`, `remoteHeadSource` and the nullable `remoteHead` to `push_branch`, and the author association to `pull_request_feedback`.
+Raise the version in the three pin locations. In the mirror, add `keepUnmarked` to `conclude_merge`, `remoteHeadSource` and the nullable `remoteHead` to `push_branch`, the author association to `pull_request_feedback`, the forced refspec with `previousHead`, `head` and `rewritten` to `fetch_branch`, and `details.base` to `update_from_base`.
 
 #### Where
 `src/extensions/install.ts`, `infra/docker/Dockerfile`, `infra/aws/variables.tf`, `development_docs/pi-documentation/pi-custom-extensions/branchme.md`, `tests/extensions/install.test.ts`.
@@ -69,21 +68,23 @@ Add `@senad-d/branchme` as a development dependency at the pinned version. In a 
 - The `git` agent prompt names `keepUnmarked` and when it may be used.
 - The conduct text covers conflicts without markers.
 
-### 4. Use the corrected fetch guidance
+### 4. Report a rewritten remote branch
 
-- [ ] Confirm the `git` agent recovers from a force-pushed remote branch.
+- [ ] Tell the `git` agent what to do when a fetch reports a rewrite.
 
 #### Why
-BranchMe now answers a rejected fetch with `Resolve: fetch_remote ...`. The `git` agent holds `fetch_remote` and already follows `Resolve:` lines, so no prompt change is expected.
+BranchMe now force-updates the remote-tracking ref in `fetch_branch`, `track_branch`, `update_from_base` and `land_branch`, so a force-pushed branch needs no `fetch_remote` first. The fetch result carries `rewritten: true`, and `update_from_base` adds a sentence when the base was rewritten. Merging a rewritten base keeps the replaced commits in the branch, which a reviewer should know before the branch is published.
 
 #### How
-Add an assignment for the `git` agent to the benchmark set: join a remote branch whose cached tracking ref was rewritten. Expect `track_branch`, then `fetch_remote`, then one retry.
+- `agents/git.md`, "Update a branch from its base": when `details.base.rewritten` is true, name it in the summary with both tips and do not push unless the assignment covers a rewritten base.
+- `agents/git.md`, "Switch or join": a rewrite reported by `fetch_branch` on the joined branch is named in the summary; `pull_branch` will refuse the diverged local branch.
+- Add an assignment for the `git` agent to the benchmark set: join a remote branch whose cached tracking ref was rewritten. Expect one `track_branch` call.
 
 #### Where
-`benchmark/flight/assignments.json` (it holds investigator assignments today; a `git` agent case is new).
+`agents/git.md`, `benchmark/flight/assignments.json` (it holds investigator assignments today; a `git` agent case is new).
 
 #### Acceptance criteria
-- The agent settles completed after one `fetch_remote` and one retry.
+- The agent settles completed without calling `fetch_remote`, and its summary names a rewritten base.
 
 ### 5. Harden Mission's own merge conclusion
 

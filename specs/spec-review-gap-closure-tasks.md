@@ -18,7 +18,7 @@ Review of BranchMe 0.4.2 for security issues, logic gaps, usage and practicality
 | F2 | Logic | `commit_changes` during a kept merge stages unmerged paths and commits conflict markers as a merge commit. | 2 |
 | F3 | Logic | `conclude_merge` stages and commits conflicts that have no markers (one side deleted the file, or binary), so nobody chose a side. pi-mission's own conclude code already refuses these. | 3 |
 | F4 | Logic | `push_branch` throws after a successful push when the clone has no remote-tracking ref for the branch (single-branch clone). Every retry repeats. | 4 |
-| F5 | Usage | A targeted fetch of a force-pushed remote branch is rejected, and the guidance sends the agent to pull and push. | 5 |
+| F5 | Usage | A targeted fetch of a force-pushed remote branch is rejected, and the guidance sends the agent to pull and push. | 5, 18 |
 | F6 | Logic | `@{-1}` passes branch-name validation. `create_branch` then creates the previous branch's name and reports `@{-1}`. | 6 |
 | F7 | Security | `.env.local` and other `.env.*.local` files are not known secret paths, so a commit without `paths` can include them. | 7 |
 | F8 | Logic | A `land_branch` refused before any cleanup reports `partial_success`. | 8 |
@@ -108,19 +108,19 @@ Use the tracking ref when it exists. Otherwise ask the remote. If that also fail
 
 ### 5. Guidance for a rejected fetch
 
-- [x] Add a blocker rule for a fetch rejected as non-fast-forward.
+- [x] Give a fetch rejected as non-fast-forward its own blocker rule.
 
 #### Why
 The generic rule describes a rejected push and loops.
 
 #### How
-Match a failed `git fetch` with `[rejected]` or `non-fast-forward` before the generic rule and point at `fetch_remote`.
+Match a failed `git fetch` with `[rejected]` or `non-fast-forward` before the generic rule. Since task 18 only a fetch into a local branch can be rejected (the target sync of `land_branch`), so the rule names the diverged local target. It first pointed at `fetch_remote` for a rejected tracking-ref fetch; task 18 removed that case.
 
 #### Where
-`src/blocker-guidance.ts`, `test/blocker-guidance.test.mjs`.
+`src/blocker-guidance.ts`, `test/blocker-guidance.test.mjs`, `test/land-branch.test.mjs`.
 
 #### Acceptance criteria
-- The fetch failure gets the `fetch_remote` guidance. A rejected push keeps its own guidance, also for a branch named `fetch-...`.
+- A rejected target sync gets the diverged-target guidance. A rejected push keeps its own guidance, also for a branch named `fetch-...`.
 
 ### 6. Reject @{ in branch names
 
@@ -315,12 +315,33 @@ Update the three property lists.
 #### Acceptance criteria
 - `npm run smoke:pi` passes.
 
+### 18. Forced remote-tracking updates in targeted fetches
+
+- [x] Force the remote-tracking ref update in `fetch_branch`, `track_branch`, `update_from_base` and `land_branch`, and refuse a symbolic destination in `fetch_branch`.
+
+#### Why
+Decision D1, taken by the owner on 2026-12-24: force them. A remote-tracking ref mirrors the remote, and `fetch_remote` already forces. Without it a force-pushed branch needed `fetch_remote` before any targeted tool worked.
+
+#### How
+One helper in `src/git.ts` runs every targeted tracking fetch with `+<remoteRef>:refs/remotes/<remote>/<branch>`. It refuses a symbolic destination first, because Git writes through one and a forced update would move the ref it points at (N1). It reads the ref before and after and reports `previousHead`, `head` and `rewritten`. `update_from_base` passes that on as `details.base` and names a rewritten base in its text. The upstream form of `fetch_branch` also refuses an upstream that `@{u}` resolved through a symbolic tracking ref. The fetch into a local branch in the `land_branch` target sync stays non-forced.
+
+#### Where
+`src/git.ts`, `src/git-workflow.ts`, `src/git-landing.ts`, `src/types.ts`, `src/tools/branchme-tools.ts`, `src/tools/workflow-tools.ts`, `src/blocker-guidance.ts`, `test/fetch-rewritten.test.mjs`, `test/git.test.mjs`, `test/tools.test.mjs`, `test/git-integration.test.mjs`, `test/land-branch.test.mjs`, README, SECURITY, STRUCTURE, changelog.
+
+#### Acceptance criteria
+- A force-pushed remote branch is fetched by all four tools without `fetch_remote`, and the result says it was rewritten.
+- A fast-forward and a first fetch are not reported as rewrites.
+- No local branch moves: `pull_branch` still refuses the diverged branch and the `land_branch` target sync still only fast-forwards.
+- A symbolic remote-tracking destination is refused before any fetch.
+
 ## Critical review of the plan
 
 - **Task 3 adds a path list to `conclude_merge`**, which the documents ruled out. Kept, because a refusal with no way to accept the current file is a dead end for a shell-free agent. `keepUnmarked` cannot stage other paths: it only acknowledges paths that are unmerged and undecided at that moment.
 - **Task 3, first draft flagged every file equal to our side.** That would refuse a text conflict deliberately resolved to ours. Narrowed to the cases where Git wrote no markers.
 - **Task 2 also blocks a commit during a rebase or cherry-pick a person started.** Accepted: `stage_changes` already refuses then, and unmerged paths there carry markers too.
-- **Task 5, forced refspec rejected.** Forcing the tracking-ref update (as `fetch_remote` does) would make the fetch succeed, but it changes an argv contract documented in SECURITY.md. The guidance fix removes the dead end without it. Open decision D1.
+- **Task 5 first shipped as guidance only.** Forcing the tracking-ref update changes an argv contract documented in SECURITY.md, so it was left as decision D1. The owner chose to force; task 18 implements it.
+- **Task 18 accepts rewritten history without a refusal.** That is what the decision asks for and what the `fetch_remote` detour already did. To keep it visible, every tracking fetch reports `rewritten`, and `update_from_base` says so in its text. A refusal on a rewritten base was considered and dropped: it would only work on a second call, which an agent that retries would trigger without reading.
+- **Task 18 and symbolic refs.** A control test shows Git moving a local branch through a symbolic tracking ref with the forced refspec, so the destination check is part of the same change. A tracking namespace that is a filesystem symlink is not checked, as in `track_branch` and `update_from_base` before; it needs write access to `.git`.
 - **Task 7 changes a tested rule.** Limited to names ending in `.local`. A project that tracks such a file can still commit it with the UI approval.
 - **Task 12 false positives.** The broad redaction patterns match prose like `token: value`. Only the exact active token and the high-confidence patterns block.
 - **Task 14 depends on a GraphQL field.** `authorAssociation` is on the `Comment` interface, which all three node types implement, and pi-mission queries it on two of them today. Not verified against the live API in this review.
@@ -328,8 +349,6 @@ Update the three property lists.
 
 ## Not implemented
 
-- **D1** Forced refspec for targeted fetches. Needs the owner's decision on the documented contract.
-- **N1** `fetch_branch` does not reject a symbolic remote-tracking destination, unlike `track_branch`, `update_from_base`, `land_branch` and `fetch_remote`. Exploiting it needs write access to `.git`.
 - **N2** Network Git uses four fixed install locations. A Git installed elsewhere (Nix, MacPorts, a user-scope Windows install) makes every network tool fail. An explicit process-environment override would fix it.
 - **N3** `retire_branch` checks worktree occupancy by checked-out branch. A branch that another worktree is rebasing or bisecting shows as detached and can be retired.
 - **N4** `land_branch` could fetch `refs/pull/<n>/head` to prove containment when the PR head is missing locally.
