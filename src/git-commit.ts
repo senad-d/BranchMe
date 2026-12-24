@@ -11,7 +11,7 @@ import type {
 } from "./types.ts";
 import { formatDisplayPath } from "./truncation.ts";
 import { gatherGitContext, isKnownSecretPath, STATUS_PORCELAIN_ARGS } from "./git-commit-context.ts";
-import { getGitRoot, runGit } from "./git.ts";
+import { getGitOperationState, getGitRoot, runGit } from "./git.ts";
 import { redactSecrets } from "./redaction.ts";
 
 const CONVENTIONAL_SUBJECT_RE = /^(feat|fix|refactor|docs|test|chore|build|ci|perf|style|revert)(\([A-Za-z0-9._/-]+\))?!?: (?<summary>[^\s].*)$/;
@@ -108,6 +108,33 @@ async function assertGitStatusUnchanged(
       code: "working-tree-changed",
     });
   }
+}
+
+const UNMERGED_PATH_DISPLAY_LIMIT = 5;
+
+/**
+ * A commit made while a merge, rebase, cherry-pick or revert is open concludes that operation
+ * without its own checks, and staging an unmerged path records its conflict markers as resolved.
+ */
+export async function requireCommittableCheckout(executor: Pick<ExtensionAPI, "exec">, options: CommitGitOptions): Promise<void> {
+  const operations = (await getGitOperationState(executor, options, options.signal)).active;
+  if (operations.length > 0) {
+    throw new CommitError(
+      `commit_changes refused: a ${operations.join(", ")} is in progress. An in-progress Git operation must be completed or aborted first; a commit now would conclude it without its checks. Nothing was staged or committed.`,
+      { code: "operation-in-progress" },
+    );
+  }
+
+  const unmerged = (await runGit(executor, options, ["diff", "--name-only", "--diff-filter=U", "-z", "--"], { signal: options.signal })).stdout
+    .split("\0")
+    .filter(Boolean);
+  if (unmerged.length === 0) return;
+  const shown = unmerged.slice(0, UNMERGED_PATH_DISPLAY_LIMIT).map(formatDisplayPath).join(", ");
+  const more = unmerged.length > UNMERGED_PATH_DISPLAY_LIMIT ? `, and ${unmerged.length - UNMERGED_PATH_DISPLAY_LIMIT} more` : "";
+  throw new CommitError(
+    `commit_changes refused: unmerged paths remain (${redactSecrets(shown)}${more}); their conflict must be completed or aborted first. Nothing was staged or committed.`,
+    { code: "unmerged-paths" },
+  );
 }
 
 export function findUnsafeCommitFiles(files: ChangedFile[]): ChangedFile[] {
@@ -266,6 +293,7 @@ export async function createCommit(executor: Pick<ExtensionAPI, "exec">, options
   // Paths and status are repo-relative, so every step runs from the repository root.
   const commonOptions = { cwd: await getGitRoot(executor, options, options.signal), signal: options.signal };
   const mutationOptions = { signal: options.signal, timeout: options.timeout ?? GIT_MUTATION_TIMEOUT_MS };
+  await requireCommittableCheckout(executor, commonOptions);
   if (options.expectedStatusPorcelain !== undefined) {
     await assertGitStatusUnchanged(executor, options.expectedStatusPorcelain, commonOptions);
   }
@@ -280,11 +308,12 @@ export async function createCommit(executor: Pick<ExtensionAPI, "exec">, options
     throw new CommitError("No git changes to commit after gathering context.", { code: "no-changes" });
   }
 
+  // Literal pathspecs: a changed file named "*" or "app/[slug]/page.ts" must stage only itself.
   if (changedPathspecs.add.length > 0) {
-    await runGit(executor, commonOptions, ["add", "-A", "--", ...changedPathspecs.add], mutationOptions);
+    await runGit(executor, commonOptions, ["--literal-pathspecs", "add", "-A", "--", ...changedPathspecs.add], mutationOptions);
   }
   if (changedPathspecs.remove.length > 0) {
-    await runGit(executor, commonOptions, ["rm", "--cached", "--ignore-unmatch", "--", ...changedPathspecs.remove], mutationOptions);
+    await runGit(executor, commonOptions, ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "--", ...changedPathspecs.remove], mutationOptions);
   }
 
   const status = (await runGit(executor, commonOptions, ["status", "--porcelain=v1"], { signal: options.signal })).stdout.trim();

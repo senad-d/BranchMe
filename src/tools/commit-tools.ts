@@ -3,7 +3,7 @@ import { Type, type Static } from "typebox";
 import { StringEnum } from "./string-enum.ts";
 
 import { COMMIT_CHANGES_TOOL_NAME } from "../constants.ts";
-import { CommitError, assertNoUnsafeCommitFiles, createCommit, scopeChangedFilesToPaths, validateCommitMessage } from "../git-commit.ts";
+import { CommitError, assertNoUnsafeCommitFiles, createCommit, requireCommittableCheckout, scopeChangedFilesToPaths, validateCommitMessage } from "../git-commit.ts";
 import { gatherGitContext } from "../git-commit-context.ts";
 import type { DraftCommitMessageDependency } from "../commit-draft.ts";
 import { buildBoundedCommitPrompt } from "../commit-prompt.ts";
@@ -137,6 +137,7 @@ async function executeExplicitCommit(runtime: CommitChangesRuntime): Promise<Com
   requireConfirmationUi(runtime.ctx, runtime.params.confirm);
 
   const context = await gatherGitContext(runtime.pi, { cwd: runtime.cwd, signal: runtime.signal });
+  await requireCommittableCheckout(runtime.pi, { cwd: context.repositoryRoot, signal: runtime.signal });
   const scopedFiles = runtime.params.paths ? scopeChangedFilesToPaths(context.changedFiles, runtime.params.paths) : context.changedFiles;
   const approveUnsafeCommitFiles = createUnsafeCommitFileApproval(runtime.ctx);
   if (!approveUnsafeCommitFiles) assertNoUnsafeCommitFiles(scopedFiles);

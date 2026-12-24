@@ -181,11 +181,17 @@ function isDotEnvVariantPath(path: string): boolean {
   return pathBasename(path).startsWith(".env.");
 }
 
+// .env.local, .env.development.local: machine-local values, never meant for a commit.
+function isLocalDotEnvPath(path: string): boolean {
+  return isDotEnvVariantPath(path) && pathBasename(path).endsWith(".local");
+}
+
 export function isKnownSecretPath(path: string): boolean {
   const segments = pathSegments(path);
   const basename = segments.at(-1) ?? "";
   const parentDirectories = new Set(segments.slice(0, -1));
 
+  if (isLocalDotEnvPath(path)) return true;
   if (isDotEnvVariantPath(path)) return false;
 
   return (
@@ -200,6 +206,7 @@ export function isKnownSecretPath(path: string): boolean {
 }
 
 export function isSensitivePath(path: string): boolean {
+  if (isLocalDotEnvPath(path)) return true;
   if (isDotEnvVariantPath(path)) return false;
   return isKnownSecretPath(path) || hasTokenBasenameMarker(pathBasename(path));
 }
@@ -694,7 +701,8 @@ function dedupeChangedFiles(files: ChangedFile[]): ChangedFile[] {
 }
 
 function diffArgsForScope(scope: GitChangeScope, extraArgs: string[] = []): string[] {
-  const baseArgs = scope === "staged" ? ["diff", "--cached"] : ["diff"];
+  // Literal pathspecs: a changed file named "*" must not widen the excerpt to other files.
+  const baseArgs = scope === "staged" ? ["--literal-pathspecs", "diff", "--cached"] : ["--literal-pathspecs", "diff"];
   return [...baseArgs, "--no-ext-diff", "--no-textconv", ...extraArgs];
 }
 
